@@ -41,7 +41,7 @@ rex config check && rex config reload
 
 In a Rex terminal, `cd` into a GitHub repository and press **⌘⌥P** or run `rex do dev_panels`.
 
-Both panels default to Traditional Chinese. **To switch to English**, focus a panel, press `s` to open settings, then press `→` and `Enter`. Repeat for the other panel if you want both in English.
+Both panels automatically pick Traditional Chinese or English from your system locale. To switch languages manually, focus a panel, press `s` to open settings, then press `→` and `Enter`.
 
 ## Keyboard shortcuts
 
@@ -53,26 +53,29 @@ Each Rex tab has its own panels.
 | `⌘⇧G` | `rex do github_inbox` | Toggle the GitHub panel. |
 | `⌘⇧U` | `rex do ai_usage` | Toggle the AI usage panel. |
 
-Click a panel to focus it, then use these keys:
+Click a panel to focus it, then use these keys (or use your mouse wheel to scroll, click to select or toggle settings, and double-click a GitHub item to open it; hold `Option` to select text):
 
 | Key | Action |
 | --- | --- |
 | `s` | Open settings for the focused panel. |
-| `↑` / `↓` or `k` / `j` | Select a GitHub item or scroll through usage. |
+| `↑` / `↓` or `k` / `j` | Select a GitHub item or scroll through usage (`g` / `G` jumps to top / bottom, `PageUp` / `PageDown` jumps by page). |
 | `Tab` or `←` / `→` | Switch between issues and pull requests. |
+| `/` | Filter GitHub items by title, number, author, or draft status. Press `Enter` to keep the filter or `Esc` to clear it. |
 | `Enter` | Open the selected GitHub item in your default browser using the macOS `open` command. |
-| `r` | Reload settings and refresh data. Both panels also refresh automatically every two minutes. |
-| `q` or `Esc` | Close the focused panel. |
+| `y` / `c` | Copy the selected GitHub item's URL (`y`) or `#number` (`c`) to the clipboard. |
+| `r` | Reload settings, reconnect directory tracking if lost, and refresh data. Both panels also refresh automatically every two minutes. |
+| `Esc` | Clear an active filter, or return focus to your previous terminal without closing the panel. |
+| `q` | Close the focused panel. |
 
 ## Panel settings
 
-Press **`s`** in either panel. Use `↑` / `↓` to select a setting and `←` / `→` or `Space` to change it. Press **`Enter` to save and apply** your changes. Press `Esc`, `q`, or `s` again to discard them.
+Press **`s`** in either panel. Use `↑` / `↓` to select a setting and `←` / `→` or `Space` to change it (or click a row directly). Press **`Enter` to save and apply** your changes. Press `Esc`, `q`, or `s` again to discard them.
 
 ### GitHub
 
-The panel shows up to 30 open issues and 30 open pull requests for the current repository. It follows the last terminal you focused in the same tab and updates when you change directories or switch terminal panes. Focusing either panel keeps the previous terminal as the source.
+The panel shows up to 30 open issues and 30 open pull requests (`30+` when more exist) for the current repository. It follows the last terminal you focused in the same tab and updates when you change directories or switch terminal panes. Focusing either panel keeps the previous terminal as the source.
 
-- Show or hide issues, pull requests, item numbers, and the time since each item's last update. Hide both numbers and update times to fit each item on one line.
+- Show or hide issues, pull requests, item numbers, authors, and the time since each item's last update. Hide numbers, authors, and update times to fit each item on one line. Draft pull requests are marked automatically.
 - The panel uses `origin` if available. Without `origin`, the repository must have exactly one remote. The panel supports GitHub.com HTTPS and SSH URLs, including SSH aliases that resolve to GitHub.com.
 - Outside a GitHub repository, the panel clears both lists rather than showing items from other projects. If you don't see the repository you expect, run `git remote -v` and `gh auth status` in the terminal you're working in.
 
@@ -82,7 +85,7 @@ Choose which services to show: Codex, Antigravity, or both. For Antigravity, you
 
 Filter by the 5-hour or 7-day quota window, switch between **used** and **remaining** percentages, and show or hide progress bars and reset times.
 
-The panel shows only the quota windows each service reports. For example, if Codex reports only a weekly limit, you won't see a 5-hour row. Reset times use your local time zone. A dash (`—`) means the service didn't provide a value.
+The panel shows only the quota windows each service reports. For example, if Codex reports only a weekly limit, you won't see a 5-hour row. Reset times show a countdown when within 24 hours and a local date and time otherwise. A dash (`—`) means the service didn't provide a value.
 
 ### Local preferences
 

@@ -4,36 +4,46 @@ const labels = {
   'zh-TW': {
     used: '用量  /  已用 %', remaining: '用量  /  剩餘 %', reset: '重設時間',
     loading: '讀取中…', updating: '更新中…', keys: 'r 更新  q 關閉', scroll: '↑↓ 捲動',
-    missing: '找不到指令', failed: '讀取失敗', empty: '沒有符合設定的額度', invalid: '設定錯誤',
+    missing: '找不到指令', failed: '讀取失敗', timeout: '讀取逾時 · 按 r 重試', authError: '尚未登入',
+    networkError: '網路連線失敗 · 按 r 重試', empty: '沒有符合設定的額度', invalid: '設定錯誤',
     settings: '用量設定', shortcut: 's 設定', language: '語言 · 繁體中文', showBar: '進度條', showReset: '重設時間',
     controls: '↑↓ 選擇  ←→ 切換  ↵ 儲存  Esc 取消', conflict: '檔案已變更，請取消後重開', saveError: '無法儲存',
     compactControls: '↑↓ ←→  ↵ 儲存  Esc 取消',
-    githubSettings: 'GitHub 設定', showIssues: 'Issues', showPullRequests: 'Pull requests', showNumber: '編號', showAge: '更新時間',
-    project: '目前專案', noLists: '按 s 選擇要顯示的清單', noItems: '沒有待處理項目', disabled: '此 repo 未啟用 Issues',
+    githubSettings: 'GitHub 設定', showIssues: 'Issues', showPullRequests: 'Pull requests', showNumber: '編號', showAuthor: '作者', showAge: '更新時間',
+    project: '目前專案', noLists: '按 s 選擇要顯示的清單', noItems: '沒有待處理項目', noMatches: '沒有符合篩選的項目', disabled: '此 repo 未啟用 Issues',
     notGit: '目前目錄不是 Git repo', remoteError: '無法讀取 Git remote', noRepo: '目前沒有 GitHub repo',
-    linkError: '無法開啟 GitHub 連結', watchError: '無法追蹤 Rex 工作目錄，請重開面板', open: '↵ 開啟', switch: 'Tab 切換',
+    linkError: '無法開啟 GitHub 連結', watchError: '無法追蹤 Rex 工作目錄 · 按 r 重連', open: '↵ 開啟', switch: 'Tab 切換',
+    searchHint: '/ 篩選', searchControls: '↵ 套用  Esc 清除', copiedUrl: '已複製連結', copiedNumber: '已複製', copyError: '無法複製到剪貼簿',
   },
   en: {
     used: 'Usage  /  Used %', remaining: 'Usage  /  Remaining %', reset: 'Reset',
     loading: 'Loading…', updating: 'Updating…', keys: 'r refresh  q close', scroll: '↑↓ scroll',
-    missing: 'Command not found', failed: 'Failed to load', empty: 'No matching quotas', invalid: 'Invalid setting',
+    missing: 'Command not found', failed: 'Failed to load', timeout: 'Timed out · Press r to retry', authError: 'Not signed in',
+    networkError: 'Network error · Press r to retry', empty: 'No matching quotas', invalid: 'Invalid setting',
     settings: 'Usage settings', shortcut: 's settings', language: 'Language · English', showBar: 'Progress bar', showReset: 'Reset time',
     controls: '↑↓ Move  ←→ Toggle  ↵ Save  Esc Back', conflict: 'File changed. Cancel and reopen.', saveError: 'Cannot save',
     compactControls: '↑↓ ←→  ↵ Save  Esc Back',
-    githubSettings: 'GitHub settings', showIssues: 'Issues', showPullRequests: 'Pull requests', showNumber: 'Item number', showAge: 'Time since update',
-    project: 'Current repo', noLists: 'Press s to choose a list', noItems: 'No open items', disabled: 'Issues disabled for this repo',
+    githubSettings: 'GitHub settings', showIssues: 'Issues', showPullRequests: 'Pull requests', showNumber: 'Item number', showAuthor: 'Author', showAge: 'Time since update',
+    project: 'Current repo', noLists: 'Press s to choose a list', noItems: 'No open items', noMatches: 'No matching items', disabled: 'Issues disabled for this repo',
     notGit: 'Not a Git repository', remoteError: 'Cannot read Git remote', noRepo: 'No GitHub repository',
-    linkError: 'Cannot open GitHub link', watchError: 'Lost Rex directory. Reopen panel.', open: '↵ open', switch: 'Tab',
+    linkError: 'Cannot open GitHub link', watchError: 'Lost Rex directory · Press r to reconnect', open: '↵ open', switch: 'Tab',
+    searchHint: '/ filter', searchControls: '↵ Apply  Esc Clear', copiedUrl: 'Copied link', copiedNumber: 'Copied', copyError: 'Cannot copy to clipboard',
   },
 };
 
-const githubDefaults = { language: 'zh-TW', showIssues: true, showPullRequests: true, showNumber: true, showAge: true };
+function defaultLanguage(env = process.env) {
+  const locale = env.LC_ALL || env.LC_MESSAGES || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale || '';
+  return /^zh(?:[-_]|$)/i.test(locale) ? 'zh-TW' : 'en';
+}
+
+const githubDefaults = { language: 'zh-TW', showIssues: true, showPullRequests: true, showNumber: true, showAuthor: true, showAge: true };
 const usageDefaults = { language: 'zh-TW', display: 'used', providers: ['codex', 'antigravity'], showBar: true, showReset: true };
+const defaultsFor = panel => ({ ...(panel === 'github' ? githubDefaults : usageDefaults), language: defaultLanguage() });
 
 function parseSettings(text, panel) {
   const config = JSON.parse(text);
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('JSON');
-  const defaults = panel === 'github' ? githubDefaults : usageDefaults;
+  const defaults = defaultsFor(panel);
   const checks = panel === 'github' ? {} : {
     display: v => ['used', 'remaining'].includes(v),
     providers: v => Array.isArray(v) && v.every(p => ['codex', 'antigravity'].includes(p)),
@@ -107,4 +117,4 @@ function saveSettings(path, { original, panel, draft }) {
   return true;
 }
 
-module.exports = { labels, readSettingsText, parseSettings, visibleGroups, openSettings, toggleSetting, saveSettings };
+module.exports = { labels, defaultLanguage, readSettingsText, parseSettings, visibleGroups, openSettings, toggleSetting, saveSettings };

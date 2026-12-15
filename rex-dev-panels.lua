@@ -29,17 +29,25 @@ local function current_tab(id)
   end
 end
 
+-- Return focus to the last active work terminal in the same tab.
+if rex.args and rex.args.unfocus then
+  local _, _, terminals = current_tab(rex.block_id)
+  local id = terminals and ((rex.args.target and terminals[rex.args.target] and rex.args.target) or next(terminals))
+  if id then pcall(rex.session.focus_block, { block_id = id }) end
+  return
+end
+
 -- One rex do connection per GitHub panel. Keep following the work pane while
 -- either panel has focus. Some shells never send directory-change events.
 if rex.args and rex.args.follow then
   local self = rex.block_id
-  local target, last
+  local target, last_cwd, last_target
   local function directory()
     local proc = target and rex.block.call("com.superlogical.terminal", "process", { block_id = target })
     local cwd = proc and (proc.foreground or {}).cwd or ""
-    if cwd ~= last then
-      print((rex.json.encode(cwd)))
-      last = cwd
+    if cwd ~= last_cwd or target ~= last_target then
+      print((rex.json.encode({ cwd = cwd, target = target or "" })))
+      last_cwd, last_target = cwd, target
     end
   end
   local function locate()

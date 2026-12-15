@@ -23,11 +23,17 @@ async function repository(cwd, signal) {
 }
 
 async function github(kind, repo, signal) {
+  const fields = kind === 'pr'
+    ? 'title,number,url,updatedAt,author,isDraft'
+    : 'title,number,url,updatedAt,author';
   const { stdout } = await run('gh', [
-    kind, 'list', '--repo', `github.com/${repo}`, '--state', 'open', '--limit', '30',
-    '--json', 'title,number,url,updatedAt',
+    kind, 'list', '--repo', `github.com/${repo}`, '--state', 'open', '--limit', '31',
+    '--json', fields,
   ], { timeout, signal, env: { ...process.env, GH_PROMPT_DISABLED: '1' } });
-  return JSON.parse(stdout);
+  const raw = JSON.parse(stdout);
+  const items = raw.slice(0, 30);
+  if (raw.length > 30) items.more = true;
+  return items;
 }
 
 // The primary window can itself be weekly. Never infer its duration from its position.
@@ -35,7 +41,7 @@ function codexGroups({ rateLimits }) {
   const rows = [rateLimits?.primary, rateLimits?.secondary]
     .filter(w => Number.isFinite(w?.usedPercent))
     .map(({ windowDurationMins: mins, usedPercent, resetsAt }) => ({
-      window: !mins ? '限額' : mins % 1440 === 0 ? `${mins / 1440}d` : mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`,
+      window: !mins ? '' : mins % 1440 === 0 ? `${mins / 1440}d` : mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`,
       used: usedPercent, reset: resetsAt ? resetsAt * 1000 : null,
     }));
   if (!rows.length) throw new Error('No Codex quota');
@@ -48,25 +54,37 @@ function codex(signal) {
     const child = spawn('codex', ['app-server', '--stdio'], {
       timeout, signal, stdio: ['pipe', 'pipe', 'ignore'],
     });
-    child.on('error', reject);
-    child.stdin.on('error', reject);
-    child.on('close', () => reject(new Error('Codex closed without quota')));
-    const send = message => child.stdin.write(JSON.stringify(message) + '\n');
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      lines.close();
+      fn(value);
+    };
     const lines = createInterface({ input: child.stdout });
+    child.on('error', error => finish(reject, error));
+    child.stdin.on('error', error => finish(reject, error));
+    child.on('close', (_, sig) => {
+      const error = !signal?.aborted && sig === 'SIGTERM'
+        ? Object.assign(new Error('Codex timed out'), { code: 'ETIMEDOUT' })
+        : new Error('Codex closed without quota');
+      finish(reject, error);
+    });
+    const send = message => child.stdin.write(JSON.stringify(message) + '\n');
     lines.on('line', line => {
       try {
         const message = JSON.parse(line);
-        if (message.error) throw new Error('Codex RPC failed');
+        if (message.error) throw new Error(message.error.message || 'Codex RPC failed');
         if (message.id === 1) {
           send({ method: 'initialized' });
           send({ id: 2, method: 'account/rateLimits/read', params: null });
         } else if (message.id === 2) {
-          resolve(codexGroups(message.result));
+          finish(resolve, codexGroups(message.result));
           child.stdin.end();
         }
       } catch (error) {
         child.kill();
-        reject(error);
+        finish(reject, error);
       }
     });
     send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'rex_usage', version: '1.0.0' } } });

@@ -5,9 +5,10 @@ const { execFileSync } = require('node:child_process');
 const { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { PassThrough } = require('node:stream');
 const { codexGroups, agyGroups, repository } = require('../sources');
-const { clean, quota } = require('../panel');
-const { openSettings, parseSettings, saveSettings, toggleSetting, visibleGroups } = require('../settings');
+const { clean, formatReset, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
+const { labels, defaultLanguage, openSettings, parseSettings, saveSettings, toggleSetting, visibleGroups } = require('../settings');
 
 test('Codex weekly-only plan has no invented 5h limit; reset is Unix seconds', () => {
   const [group] = codexGroups({ rateLimits: {
@@ -73,10 +74,25 @@ test('usage filters apply to the selected group and window without hiding Codex'
 });
 
 test('remaining inverts both bar and percent; reset and bar can be hidden separately', () => {
+  const now = Date.parse('2026-12-15T00:00:00Z');
   const row = { window: '5h', used: 25, reset: 1797908813000 };
-  const render = options => stripVTControlCharacters(quota(row, 28, parseSettings(JSON.stringify(options), 'usage')));
+  const render = options => stripVTControlCharacters(quota(row, 28, parseSettings(JSON.stringify(options), 'usage'), now));
   assert.match(render({ display: 'remaining', showReset: false }), /█{12}░{4} +75%$/);
   assert.match(render({ display: 'used', showBar: false }), /^ +5h +25% +\d\d\/\d\d \d\d:\d\d$/);
+  const missing = quota({ window: '', used: null, reset: null }, 28, parseSettings('{}', 'usage'), now);
+  assert.match(missing, /\x1b\[2m +—\x1b\[0m/);
+  assert.match(stripVTControlCharacters(missing), /^  — /);
+});
+
+test('reset times show a relative countdown under 24h and date/time beyond 24h', () => {
+  const now = Date.parse('2026-12-15T10:00:00Z');
+  assert.equal(formatReset(null, now), '—');
+  assert.equal(formatReset(now - 5000, now), '0m');
+  assert.equal(formatReset(now + 30_000, now), '<1m');
+  assert.equal(formatReset(now + 45 * 60_000, now), '45m');
+  assert.equal(formatReset(now + 120 * 60_000, now), '2h');
+  assert.equal(formatReset(now + 135 * 60_000, now), '2h 15m');
+  assert.match(formatReset(now + 48 * 3600_000, now), /^\d\d\/\d\d \d\d:\d\d$/);
 });
 
 test('invalid settings report the bad field instead of silently using another unit or provider', () => {
@@ -116,13 +132,13 @@ test('GitHub menu saves a compact PR-only view without changing the usage panel'
   writeFileSync(path, '{"language":"zh-TW","showPullRequests":true}');
   writeFileSync(usage, '{"language":"zh-TW","display":"remaining"}');
   const menu = openSettings(path, 'github');
-  for (const field of ['language', 'showIssues', 'showNumber', 'showAge']) {
+  for (const field of ['language', 'showIssues', 'showNumber', 'showAuthor', 'showAge']) {
     menu.cursor = menu.rows.findIndex(([key]) => key === field);
     toggleSetting(menu);
   }
   assert.equal(saveSettings(path, menu), true);
   assert.deepEqual(openSettings(path, 'github').draft, {
-    language: 'en', showIssues: false, showPullRequests: true, showNumber: false, showAge: false,
+    language: 'en', showIssues: false, showPullRequests: true, showNumber: false, showAuthor: false, showAge: false,
   });
   assert.equal(readFileSync(usage, 'utf8'), '{"language":"zh-TW","display":"remaining"}');
 });
@@ -149,4 +165,64 @@ test('menu drafts leave disk unchanged until save and do not overwrite another o
   assert.deepEqual(saved.providers, ['codex']);
   assert.deepEqual(saved.antigravityGroups, ['Claude and GPT']);
   assert.deepEqual(saved.windows, ['7d', '30d']);
+});
+
+test('viewport scrolling keeps selection steady inside the window and scrolls at edges', () => {
+  assert.equal(adjustOffset(2, 0, 5, 10), 0);
+  assert.equal(adjustOffset(5, 0, 5, 10), 1);
+  assert.equal(adjustOffset(4, 3, 5, 10), 3);
+  assert.equal(adjustOffset(2, 3, 5, 10), 2);
+  assert.equal(adjustOffset(1, 5, 5, 3), 0);
+});
+
+test('GitHub filter matches title, number, author and draft status', () => {
+  const items = [
+    { number: 12, title: 'Fix terminal flicker', author: { login: 'alice' }, isDraft: false },
+    { number: 45, title: 'WIP sidebar search', author: { login: 'bob' }, isDraft: true },
+  ];
+  assert.deepEqual(filterItems(items, '').map(i => i.number), [12, 45]);
+  assert.deepEqual(filterItems(items, 'FLICKER').map(i => i.number), [12]);
+  assert.deepEqual(filterItems(items, '#45').map(i => i.number), [45]);
+  assert.deepEqual(filterItems(items, '@ali').map(i => i.number), [12]);
+  assert.deepEqual(filterItems(items, 'draft').map(i => i.number), [45]);
+});
+
+test('error formatting distinguishes timeout, auth, network, missing CLI and disabled issues', () => {
+  const source = { hint: 'gh auth status' };
+  const t = labels.en;
+  assert.match(stripVTControlCharacters(formatError({ stderr: 'has disabled issues' }, source, true, t)), /Issues disabled/);
+  assert.match(stripVTControlCharacters(formatError({ code: 'ENOENT' }, source, true, t)), /Command not found · gh auth status/);
+  assert.match(stripVTControlCharacters(formatError({ code: 'ETIMEDOUT' }, source, false, t)), /Timed out/);
+  assert.match(stripVTControlCharacters(formatError({ stderr: 'To get started with GitHub CLI, please run: gh auth login' }, source, true, t)), /Not signed in · gh auth status/);
+  assert.match(stripVTControlCharacters(formatError({ stderr: 'dial tcp: lookup api.github.com: no such host (ENOTFOUND)' }, source, true, t)), /Network error/);
+});
+
+test('SGR mouse sequences are parsed cleanly without leaking into keypress events', async () => {
+  const raw = new PassThrough();
+  const mouse = [];
+  const keys = [];
+  const input = createInput(raw, event => mouse.push(event), 10);
+  const done = new Promise(resolve => {
+    input.on('keypress', (ch, key) => {
+      const name = key?.name || ch;
+      keys.push(name);
+      if (name === 'escape') resolve();
+    });
+  });
+  raw.write('\x1b[<0;12;4M\x1b[<0;12;');
+  raw.write('4m\x1b[<64;8;2Mj\x1b[A\x1b');
+  await done;
+  assert.deepEqual(mouse, [
+    { button: 0, col: 12, row: 4, release: false },
+    { button: 0, col: 12, row: 4, release: true },
+    { button: 64, col: 8, row: 2, release: false },
+  ]);
+  assert.deepEqual(keys, ['j', 'up', 'escape']);
+});
+
+test('defaultLanguage follows system locale environment variables', () => {
+  assert.equal(defaultLanguage({ LC_ALL: 'zh_TW.UTF-8' }), 'zh-TW');
+  assert.equal(defaultLanguage({ LANG: 'zh-Hant-TW' }), 'zh-TW');
+  assert.equal(defaultLanguage({ LANG: 'en_US.UTF-8' }), 'en');
+  assert.equal(defaultLanguage({ LC_ALL: 'ja_JP.UTF-8' }), 'en');
 });

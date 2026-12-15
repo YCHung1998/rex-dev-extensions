@@ -1,6 +1,8 @@
 const { execFile, spawn } = require('node:child_process');
 const { join } = require('node:path');
 const { createInterface, emitKeypressEvents } = require('node:readline');
+const { PassThrough } = require('node:stream');
+const { StringDecoder } = require('node:string_decoder');
 const { stdin, stdout } = process;
 const { repository, github, codex, antigravity } = require('./sources');
 const { labels, readSettingsText, parseSettings, visibleGroups, openSettings, toggleSetting, saveSettings } = require('./settings');
@@ -13,12 +15,27 @@ const clean = text => String(text).replace(/[\p{Cc}\u2028-\u202e\u2066-\u2069]/g
 const pad = n => String(n).padStart(2, '0');
 const clock = date => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 
-function quota({ window, used, reset }, width, config) {
+function formatReset(reset, now = Date.now()) {
+  if (reset == null || !Number.isFinite(reset)) return '—';
+  const diff = reset - now;
+  if (diff <= 0) return '0m';
+  if (diff < 86_400_000) {
+    const mins = Math.floor(diff / 60_000);
+    if (mins === 0) return '<1m';
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return hours ? (rem ? `${hours}h ${rem}m` : `${hours}h`) : `${mins}m`;
+  }
+  const date = new Date(reset);
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${clock(date)}`;
+}
+
+function quota({ window, used, reset }, width, config, now = Date.now()) {
   const value = used == null || config.display === 'used' ? used : 100 - used;
   const percent = value == null ? '—' : `${value}%`;
   // Low remaining and high consumption are the same warning.
-  const color = used >= 95 ? 31 : used >= 80 ? 33 : 32;
-  let row = `  ${clean(window).padEnd(3)} `;
+  const color = used == null ? 2 : used >= 95 ? 31 : used >= 80 ? 33 : 32;
+  let row = `  ${clean(window || '—').padEnd(3)} `;
   if (config.showBar) {
     const size = Math.max(0, Math.min(width - (config.showReset ? 25 : 12), 32));
     const filled = Math.round(size * Math.max(0, Math.min(100, value)) / 100);
@@ -26,21 +43,108 @@ function quota({ window, used, reset }, width, config) {
   }
   row += ` ${style(color, percent.padStart(4))}`;
   if (config.showReset) {
-    const date = reset && new Date(reset);
-    const when = date ? `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${clock(date)}` : '—';
-    row += `  ${dim(when.padStart(11))}`;
+    row += `  ${dim(formatReset(reset, now).padStart(11))}`;
   }
   return row;
 }
 
 function age(iso) {
-  const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
-  if (mins < 60) return `${mins}m`;
-  return mins < 1440 ? `${Math.floor(mins / 60)}h` : `${Math.floor(mins / 1440)}d`;
+  const mins = Math.floor((Date.now() - Date.parse(iso)) / 60000);
+  if (!Number.isFinite(mins)) return '';
+  const safe = Math.max(0, mins);
+  if (safe < 60) return `${safe}m`;
+  return safe < 1440 ? `${Math.floor(safe / 60)}h` : `${Math.floor(safe / 1440)}d`;
+}
+
+function adjustOffset(pos, offset, slots, total) {
+  const maxOffset = Math.max(0, total - slots);
+  let next = Math.max(0, Math.min(offset, maxOffset));
+  if (pos < next) next = pos;
+  else if (pos >= next + slots) next = pos - slots + 1;
+  return next;
+}
+
+function filterItems(items, query) {
+  const term = query.trim().toLowerCase();
+  if (!term) return items;
+  return items.filter(item => {
+    if (String(item.title || '').toLowerCase().includes(term)) return true;
+    if (`#${item.number}`.includes(term)) return true;
+    const login = item.author?.login;
+    if (login && `@${login}`.toLowerCase().includes(term)) return true;
+    return Boolean(item.isDraft && 'draft'.includes(term));
+  });
+}
+
+function formatError(error, source, inbox, text) {
+  const detail = `${error?.stderr || ''} ${error?.message || ''}`;
+  if (inbox && detail.includes('has disabled issues')) return dim(text.disabled);
+  if (error?.code === 'ENOENT') return style(33, `${text.missing} · ${source.hint}`);
+  if (error?.killed || error?.code === 'ETIMEDOUT') return style(33, text.timeout);
+  if (/not logged in|auth login|authentication|unauthorized|\b401\b/i.test(detail)) {
+    return style(33, `${text.authError} · ${source.hint}`);
+  }
+  if (/could not resolve|network|enotfound|econnrefused|eai_again|dial tcp|timed out/i.test(detail)) {
+    return style(33, text.networkError);
+  }
+  return style(33, `${text.failed} · ${source.hint}`);
+}
+
+function createInput(stream, onMouse, escapeCodeTimeout = 50) {
+  const keys = new PassThrough();
+  const decoder = new StringDecoder('utf8');
+  emitKeypressEvents(keys, { escapeCodeTimeout });
+  let pending = '';
+  stream.on('data', chunk => {
+    pending += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    while (pending.length) {
+      const idx = pending.indexOf('\x1b[<');
+      if (idx === -1) {
+        keys.write(pending);
+        pending = '';
+        break;
+      }
+      if (idx > 0) {
+        keys.write(pending.slice(0, idx));
+        pending = pending.slice(idx);
+      }
+      const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(pending);
+      if (match) {
+        onMouse({ button: Number(match[1]), col: Number(match[2]), row: Number(match[3]), release: match[4] === 'm' });
+        pending = pending.slice(match[0].length);
+      } else if (/^\x1b\[<[\d;]*$/.test(pending)) {
+        break;
+      } else {
+        keys.write(pending.slice(0, 3));
+        pending = pending.slice(3);
+      }
+    }
+  });
+  stream.on('end', () => {
+    const rest = pending + decoder.end();
+    if (rest) keys.write(rest);
+    keys.end();
+  });
+  return keys;
+}
+
+function copyToClipboard(value, done) {
+  const child = spawn('pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+  let finished = false;
+  const finish = error => {
+    if (finished) return;
+    finished = true;
+    done(error);
+  };
+  child.on('error', finish);
+  child.stdin.on('error', finish);
+  child.on('close', code => finish(code === 0 ? null : new Error(`pbcopy exited ${code}`)));
+  child.stdin.end(value);
 }
 
 function main(inbox) {
-  let controller, watcher, cwd, repo, problem, menu;
+  let controller, watcher, watcherLost = false, targetBlock = '', cwd, repo, problem, menu, timer, noticeTimer;
+  let closed = false;
   const panel = inbox ? 'github' : 'usage';
   const path = join(__dirname, `${panel}.json`);
   let config = parseSettings('{}', panel), text = labels[config.language];
@@ -51,9 +155,29 @@ function main(inbox) {
     { id: 'codex', name: 'Codex', load: codex, hint: 'codex login status' },
     { id: 'antigravity', name: 'Antigravity', load: antigravity, hint: 'agy usage' },
   ];
-  let active = 0, scroll = 0, loading = false, updated = '', notice = '';
-  const selected = [0, 0];
+  let active = 0, scroll = 0, loading = false, updated = '', notice = '', query = '', searching = false;
+  const selected = [0, 0], offsets = [0, 0];
+  let hitMap = [];
+  let lastClick = { time: 0, list: -1, item: -1 };
   const enabled = source => inbox ? config[source.id] : config.providers.includes(source.id);
+  const visibleItems = index => filterItems(sources[index].data || [], query);
+
+  function clearNotice() {
+    clearTimeout(noticeTimer);
+    noticeTimer = null;
+    notice = '';
+  }
+
+  function flashNotice(message, ms = 2200) {
+    clearNotice();
+    notice = message;
+    draw();
+    noticeTimer = setTimeout(() => {
+      notice = '';
+      draw();
+    }, ms);
+    noticeTimer.unref?.();
+  }
 
   function applyConfig(next) {
     config = next;
@@ -63,33 +187,54 @@ function main(inbox) {
 
   function list(index, slots) {
     const { name, data = [], error } = sources[index];
+    const items = visibleItems(index);
+    selected[index] = items.length ? Math.max(0, Math.min(items.length - 1, selected[index])) : 0;
     const pos = selected[index];
-    const count = data.length ? `${pos + 1}/${data.length}` : '';
+    const total = query ? String(items.length) : `${data.length}${data.more ? '+' : ''}`;
+    const count = items.length ? `${pos + 1}/${total}` : '';
     const heading = `${name}  ${count}`;
-    const rows = [active === index ? ` ${accent('▸ ' + heading)}` : `   ${dim(heading)}`];
-    if (!data.length) rows.push(`   ${error || dim(loading ? text.loading : text.noItems)}`);
-    const start = Math.max(0, pos - slots + 1);
-    for (let i = start; i < Math.min(start + slots, data.length); i++) {
-      const item = data[i];
+    const rows = [{ text: active === index ? ` ${accent('▸ ' + heading)}` : `   ${dim(heading)}`, hit: { kind: 'heading', list: index } }];
+    if (!items.length) {
+      const emptyText = error || dim(loading ? text.loading : (query && data.length ? text.noMatches : text.noItems));
+      rows.push({ text: `   ${emptyText}`, hit: { kind: 'heading', list: index } });
+      return rows;
+    }
+    if (error) rows.push({ text: `   ${error}`, hit: { kind: 'heading', list: index } });
+    const hasMeta = config.showNumber || config.showAuthor || config.showAge;
+    const visibleSlots = Math.max(1, slots - (error ? 1 : 0));
+    offsets[index] = adjustOffset(pos, offsets[index], visibleSlots, items.length);
+    const start = offsets[index];
+    for (let i = start; i < Math.min(start + visibleSlots, items.length); i++) {
+      const item = items[i];
       const title = clean(item.title);
       const chosen = active === index && i === pos;
-      rows.push(chosen ? ` ${accent('›')} ${style(1, title)}` : `   ${title}`);
-      const number = config.showNumber ? `#${item.number}` : '';
-      const updated = config.showAge ? age(item.updatedAt) : '';
-      if (number || updated) rows.push(`   ${dim(number && updated ? `${number} · ${updated}` : number || updated)}`);
+      const prefix = !hasMeta && item.isDraft ? `${dim('[Draft]')} ` : '';
+      const hit = { kind: 'item', list: index, item: i };
+      rows.push({ text: chosen ? ` ${accent('›')} ${prefix}${style(1, title)}` : `   ${prefix}${title}`, hit });
+      if (hasMeta) {
+        const parts = [];
+        if (config.showNumber) parts.push(`#${item.number}`);
+        if (item.isDraft) parts.push('Draft');
+        if (config.showAuthor && item.author?.login) parts.push(`@${clean(item.author.login)}`);
+        if (config.showAge) {
+          const itemAge = age(item.updatedAt);
+          if (itemAge) parts.push(itemAge);
+        }
+        if (parts.length) rows.push({ text: `   ${dim(parts.join(' · '))}`, hit });
+      }
     }
     return rows;
   }
 
   function githubRows(height) {
-    if (!config.showIssues && !config.showPullRequests) return [` ${dim(text.noLists)}`];
-    const itemHeight = config.showNumber || config.showAge ? 2 : 1;
+    if (!config.showIssues && !config.showPullRequests) return [{ text: ` ${dim(text.noLists)}` }];
+    const itemHeight = config.showNumber || config.showAuthor || config.showAge ? 2 : 1;
     if (!config.showIssues || !config.showPullRequests || height < 2 + 2 * itemHeight) {
       return list(active, Math.max(1, Math.floor((height - 1) / itemHeight)));
     }
     // Show both lists, lending any unused rows to the longer list.
     const slots = Math.floor((height - 2) / itemHeight);
-    const [issues, prs] = sources.map(s => Math.max(1, s.data?.length || 0));
+    const [issues, prs] = sources.map((_, i) => Math.max(1, visibleItems(i).length));
     const bottom = Math.min(prs, Math.max(slots - issues, Math.floor(slots / 2)));
     return [...list(0, slots - bottom), ...list(1, bottom)];
   }
@@ -98,20 +243,26 @@ function main(inbox) {
     const rows = [];
     for (const source of sources) {
       if (!enabled(source)) continue;
-      if (!source.data) rows.push(` ${accent(source.name)}`, `  ${source.error || dim(text.loading)}`);
-      else for (const group of visibleGroups(source.data, source.id, config)) {
-        const name = source.id === 'antigravity' ? `${source.name} · ${group.name}` : group.name;
-        rows.push(` ${accent(clean(name))}`);
-        for (const row of group.rows) rows.push(quota(row, stdout.columns, config));
+      if (!source.data) {
+        rows.push({ text: ` ${accent(source.name)}` }, { text: `  ${source.error || dim(text.loading)}` });
+        continue;
       }
+      const groups = visibleGroups(source.data, source.id, config);
+      for (const group of groups) {
+        const name = source.id === 'antigravity' ? `${source.name} · ${group.name}` : group.name;
+        rows.push({ text: ` ${accent(clean(name))}` });
+        for (const row of group.rows) rows.push({ text: quota(row, stdout.columns, config) });
+      }
+      if (source.error && groups.length) rows.push({ text: `  ${source.error}` });
     }
-    return rows.length ? rows : [` ${dim(text.empty)}`];
+    return rows.length ? rows : [{ text: ` ${dim(text.empty)}` }];
   }
 
   function drawSettings(height) {
     const { draft, rows, cursor } = menu;
     const t = labels[draft.language];
     const lines = [` ${style(1, inbox ? t.githubSettings : t.settings)}  ${dim(`${cursor + 1}/${rows.length}`)}`];
+    hitMap = [null, null];
     const start = Math.max(0, cursor - height + 1);
     for (let i = start; i < Math.min(start + height, rows.length); i++) {
       const [key, value] = rows[i];
@@ -124,44 +275,67 @@ function main(inbox) {
         const indent = key === 'antigravityGroups' ? '  ' : '';
         item = `${indent}[${checked ? 'x' : ' '}] ${clean(label)}`;
       }
-      lines.push(i === cursor ? ` ${accent('› ' + item)}` : `   ${item}`);
+      const inactive = key === 'antigravityGroups' && !draft.providers.includes('antigravity');
+      if (i === cursor) lines.push(inactive ? ` ${accent('›')} ${dim(item)}` : ` ${accent('› ' + item)}`);
+      else lines.push(`   ${inactive ? dim(item) : item}`);
+      hitMap[lines.length] = { kind: 'setting', index: i };
     }
     paint(lines, notice || dim(stdout.columns < 38 ? t.compactControls : t.controls));
   }
 
   function draw() {
-    if (controller?.signal.aborted) return;
+    if (closed) return;
     const height = Math.max(1, stdout.rows - 2);
     if (menu) return drawSettings(height);
-    const rows = problem ? [` ${style(33, problem)}`] : inbox ? githubRows(height) : usageRows();
+    const rows = problem ? [{ text: ` ${style(33, problem)}` }] : inbox ? githubRows(height) : usageRows();
     scroll = Math.min(Math.max(0, scroll), Math.max(0, rows.length - height));
     let title = inbox ? `GitHub  /  ${repo || text.project}` : text[config.display] + (config.showReset ? ` · ${text.reset}` : '');
     if (inbox && repo && title.length >= stdout.columns) {
       title = repo.length < stdout.columns ? repo : `…${repo.slice(2 - stdout.columns)}`;
     }
     const narrow = stdout.columns < 38;
+    const wide = stdout.columns >= 52;
     let keys = rows.length > height ? (narrow ? '↑↓' : text.scroll) : '';
     if (inbox && repo && enabled(sources[active])) {
       const tabs = config.showIssues && config.showPullRequests;
-      keys = narrow ? (tabs ? 'Tab ↑↓ ↵' : '↑↓ ↵') : `${tabs ? text.switch + '  ' : ''}↑↓  ${text.open}`;
+      keys = narrow
+        ? `${tabs ? 'Tab ' : ''}↑↓ ↵ /`
+        : `${tabs ? text.switch + '  ' : ''}↑↓  ${text.open}${wide ? `  ${text.searchHint}  y/c` : '  /'}`;
     }
     const actions = `${text.shortcut}  ${narrow || (inbox && keys) ? 'r/q' : text.keys}`;
-    const footer = notice || dim(`${keys}  ${actions}`.trim());
-    const stamp = inbox && title.length + 10 > stdout.columns ? '' : `  ${dim(loading ? text.updating : updated)}`;
-    const lines = [` ${style(1, title)}${stamp}`, ...rows.slice(scroll, scroll + height)];
+    const footer = searching
+      ? `${accent('/')}${clean(query)}${accent('█')}  ${dim(text.searchControls)}`
+      : notice || dim(`${keys}  ${actions}`.trim());
+    const filterTag = inbox && query && !searching ? `  ${style(36, `[/${clean(query)}]`)}` : '';
+    const headerLen = title.length + (filterTag ? clean(query).length + 5 : 0);
+    const stamp = inbox && headerLen + 10 > stdout.columns ? '' : `  ${dim(loading ? text.updating : updated)}`;
+    const slice = rows.slice(scroll, scroll + height);
+    hitMap = [null, null];
+    const lines = [` ${style(1, title)}${filterTag}${stamp}`];
+    for (const row of slice) {
+      lines.push(row.text);
+      hitMap[lines.length] = row.hit || null;
+    }
     paint(lines, footer);
   }
 
   function paint(lines, footer) {
-    // Position rows independently with wrapping off: even wide CJK titles stay on one line.
-    let frame = '\x1b[H\x1b[2J';
-    lines.forEach((line, i) => { frame += `\x1b[${i + 1};1H${line}`; });
-    stdout.write(`${frame}\x1b[${stdout.rows};1H ${footer}`);
+    // Synchronized output + per-line clear prevents flicker and keeps CJK rows single-line.
+    let frame = '\x1b[?2026h\x1b[H';
+    const bodyRows = Math.max(1, stdout.rows - 1);
+    for (let i = 0; i < bodyRows; i++) {
+      frame += `\x1b[${i + 1};1H${lines[i] ?? ''}\x1b[K`;
+    }
+    frame += `\x1b[${stdout.rows};1H ${footer}\x1b[K\x1b[?2026l`;
+    stdout.write(frame);
   }
 
   function clearLists() {
     active = config.showIssues ? 0 : 1;
     selected.fill(0);
+    offsets.fill(0);
+    query = '';
+    searching = false;
     for (const source of sources) {
       source.data = [];
       source.error = null;
@@ -175,10 +349,12 @@ function main(inbox) {
     controller = new AbortController();
     const { signal } = controller;
     loading = true;
-    updated = problem = notice = '';
+    problem = '';
+    clearNotice();
     if (inbox && directory !== cwd) {
       cwd = directory;
       repo = null;
+      updated = '';
       clearLists();
       draw();
     }
@@ -199,44 +375,66 @@ function main(inbox) {
         problem = error.code === 128 ? text.notGit : text.remoteError;
       }
       if (signal.aborted) return;
-      if (repo !== next) clearLists();
+      if (repo !== next) {
+        updated = '';
+        clearLists();
+      }
       repo = next;
       if (!repo) problem ||= text.noRepo;
-    } else {
-      for (const source of sources) {
-        source.data = null;
-        source.error = null;
-      }
     }
     if (problem) {
       loading = false;
       return draw();
     }
     draw();
+    let anySucceeded = false;
     await Promise.all(sources.map(async (source, index) => {
       if (!enabled(source)) return;
       try {
         const data = await source.load(signal);
         if (signal.aborted) return;
         if (inbox) {
-          const url = source.data?.[selected[index]]?.url;
-          selected[index] = Math.max(0, data.findIndex(item => item.url === url));
+          const url = visibleItems(index)[selected[index]]?.url;
+          source.data = data;
+          const nextItems = visibleItems(index);
+          selected[index] = Math.max(0, nextItems.findIndex(item => item.url === url));
+        } else {
+          source.data = data;
         }
-        source.data = data;
         source.error = null;
+        anySucceeded = true;
       } catch (error) {
         if (signal.aborted) return;
-        source.data = inbox ? [] : null;
-        source.error = inbox && error.stderr?.includes('has disabled issues')
-          ? dim(text.disabled)
-          : style(33, `${error.code === 'ENOENT' ? text.missing : text.failed} · ${source.hint}`);
+        if (inbox && error.stderr?.includes('has disabled issues')) source.data = [];
+        source.error = formatError(error, source, inbox, text);
       }
       draw();
     }));
     if (signal.aborted) return;
     loading = false;
-    updated = clock(new Date());
+    if (anySucceeded || !updated) updated = clock(new Date());
     draw();
+  }
+
+  function openItem(item) {
+    const url = item?.url;
+    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(issues|pull)\/\d+$/.test(url)) return;
+    execFile('open', [url], error => {
+      if (error) flashNotice(style(33, text.linkError));
+    });
+  }
+
+  function copyItem(value, label) {
+    copyToClipboard(value, error => {
+      flashNotice(error ? style(33, text.copyError) : dim(label));
+    });
+  }
+
+  function unfocus() {
+    if (!process.env.REX_BLOCK) return;
+    const args = ['do', '-b', process.env.REX_BLOCK, join(__dirname, 'rex-dev-panels.lua'), 'unfocus=true'];
+    if (targetBlock) args.push(`target=${targetBlock}`);
+    execFile('rex', args, () => {});
   }
 
   function settingsKey(name, delta) {
@@ -272,51 +470,32 @@ function main(inbox) {
     draw();
   }
 
-  function quit() {
-    controller?.abort();
-    watcher?.kill();
+  function startTimer() {
     clearInterval(timer);
-    stdin.setRawMode(false);
-    stdin.pause();
-    stdout.write('\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l');
+    timer = setInterval(refresh, 120_000);
   }
 
-  stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l');
-  stdin.setRawMode(true);
-  emitKeypressEvents(stdin);
-  stdin.on('keypress', (_, key) => {
-    const name = key.name;
-    notice = '';
-    if (key.ctrl && name === 'c') return quit();
-    const delta = ['down', 'j'].includes(name) ? 1 : ['up', 'k'].includes(name) ? -1 : 0;
-    if (menu || name === 's') return settingsKey(name, delta);
-    if (name === 'q' || name === 'escape') return quit();
-    if (name === 'r') return refresh();
-    if (inbox) {
-      if (problem || !enabled(sources[active])) return draw();
-      if (['tab', 'left', 'right'].includes(name) && enabled(sources[1 - active])) active = 1 - active;
-      const items = sources[active].data || [];
-      selected[active] = Math.max(0, Math.min(items.length - 1, selected[active] + delta));
-      const url = items[selected[active]]?.url;
-      if (name === 'return' && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(issues|pull)\/\d+$/.test(url)) {
-        execFile('open', [url], error => {
-          if (error) { notice = style(33, text.linkError); draw(); }
-        });
-      }
-    } else scroll += delta;
-    draw();
-  });
-  stdout.on('resize', draw);
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, quit);
-  const timer = setInterval(refresh, 120_000);
-  if (inbox && process.env.REX_BLOCK) {
-    watcher = spawn('rex', ['do', '-b', process.env.REX_BLOCK, join(__dirname, 'rex-dev-panels.lua'), 'follow=true', '--fail-fast'],
+  function startWatcher() {
+    watcherLost = false;
+    problem = '';
+    watcher?.kill();
+    const child = spawn('rex', ['do', '-b', process.env.REX_BLOCK, join(__dirname, 'rex-dev-panels.lua'), 'follow=true', '--fail-fast'],
       { stdio: ['ignore', 'pipe', 'ignore'] });
-    createInterface({ input: watcher.stdout }).on('line', line => {
-      if (line.startsWith('"')) refresh(JSON.parse(line));
+    watcher = child;
+    createInterface({ input: child.stdout }).on('line', line => {
+      if (closed || watcher !== child) return;
+      if (line.startsWith('{')) {
+        const msg = JSON.parse(line);
+        if (msg.target) targetBlock = msg.target;
+        if (msg.cwd !== cwd) refresh(msg.cwd);
+      } else if (line.startsWith('"')) {
+        refresh(JSON.parse(line));
+      }
     });
     function disconnected() {
-      if (controller?.signal.aborted) return;
+      if (closed || watcher !== child) return;
+      watcher = null;
+      watcherLost = true;
       controller?.abort();
       controller = null;
       cwd = repo = null;
@@ -326,10 +505,141 @@ function main(inbox) {
       problem = text.watchError;
       draw();
     }
-    watcher.on('error', disconnected);
-    watcher.on('exit', disconnected);
-  } else refresh(inbox ? process.cwd() : undefined);
+    child.on('error', disconnected);
+    child.on('exit', disconnected);
+    startTimer();
+    draw();
+  }
+
+  function onMouse({ button, row, release }) {
+    if (release) return;
+    clearNotice();
+    if (button === 64 || button === 65) {
+      const step = button === 64 ? -1 : 1;
+      if (menu) {
+        menu.cursor = Math.max(0, Math.min(menu.rows.length - 1, menu.cursor + step));
+      } else if (inbox) {
+        if (problem || !enabled(sources[active])) return;
+        const target = hitMap[row]?.list ?? active;
+        if (enabled(sources[target])) active = target;
+        const items = visibleItems(active);
+        selected[active] = Math.max(0, Math.min(items.length - 1, selected[active] + step));
+      } else {
+        scroll += step;
+      }
+      return draw();
+    }
+    if (button !== 0) return;
+    const hit = hitMap[row];
+    if (!hit) return;
+    if (menu && hit.kind === 'setting') {
+      menu.cursor = hit.index;
+      toggleSetting(menu);
+      return draw();
+    }
+    if (!menu && inbox && !problem) {
+      if (searching) searching = false;
+      if (hit.kind === 'heading' && enabled(sources[hit.list])) {
+        active = hit.list;
+        return draw();
+      }
+      if (hit.kind === 'item' && enabled(sources[hit.list])) {
+        const now = Date.now();
+        const isDouble = lastClick.list === hit.list && lastClick.item === hit.item && now - lastClick.time < 400;
+        lastClick = { time: isDouble ? 0 : now, list: hit.list, item: hit.item };
+        active = hit.list;
+        selected[hit.list] = hit.item;
+        draw();
+        if (isDouble) openItem(visibleItems(hit.list)[hit.item]);
+      }
+    }
+  }
+
+  function quit() {
+    if (closed) return;
+    closed = true;
+    clearNotice();
+    controller?.abort();
+    watcher?.kill();
+    clearInterval(timer);
+    stdin.setRawMode(false);
+    stdin.pause();
+    stdout.write('\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l');
+  }
+
+  stdout.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h');
+  stdin.setRawMode(true);
+  const input = createInput(stdin, onMouse);
+  input.on('keypress', (ch, key = {}) => {
+    const name = key.name;
+    if (key.ctrl && name === 'c') return quit();
+    if (searching) {
+      if (name === 'escape') {
+        searching = false;
+        query = '';
+        offsets.fill(0);
+        selected.fill(0);
+      } else if (name === 'return' || name === 'enter') {
+        searching = false;
+      } else if (name === 'backspace') {
+        query = query.slice(0, -1);
+        offsets.fill(0);
+        selected.fill(0);
+      } else if (key.ctrl && name === 'u') {
+        query = '';
+        offsets.fill(0);
+        selected.fill(0);
+      } else if (ch && !key.ctrl && !key.meta && ch >= ' ') {
+        query += ch;
+        offsets.fill(0);
+        selected.fill(0);
+      }
+      return draw();
+    }
+    clearNotice();
+    const page = Math.max(1, Math.floor((stdout.rows - 4) / 2));
+    const delta = ['down', 'j'].includes(name) ? 1
+      : ['up', 'k'].includes(name) ? -1
+        : name === 'pagedown' ? page
+          : name === 'pageup' ? -page : 0;
+    if (menu || name === 's') return settingsKey(name, delta);
+    if (name === 'q') return quit();
+    if (name === 'escape') {
+      if (inbox && query) {
+        query = '';
+        offsets.fill(0);
+        selected.fill(0);
+        return draw();
+      }
+      return unfocus();
+    }
+    if (name === 'r') return watcherLost ? startWatcher() : refresh();
+    if (inbox) {
+      if (problem || !enabled(sources[active])) return draw();
+      if (ch === '/') {
+        searching = true;
+        return draw();
+      }
+      if (['tab', 'left', 'right'].includes(name) && enabled(sources[1 - active])) active = 1 - active;
+      const items = visibleItems(active);
+      if (ch === 'g') selected[active] = 0;
+      else if (ch === 'G') selected[active] = Math.max(0, items.length - 1);
+      else selected[active] = Math.max(0, Math.min(items.length - 1, selected[active] + delta));
+      const item = items[selected[active]];
+      if (name === 'return' || name === 'enter') openItem(item);
+      if (ch === 'y' && item?.url) copyItem(item.url, `${text.copiedUrl} #${item.number}`);
+      if (ch === 'c' && item?.number != null) copyItem(`#${item.number}`, `${text.copiedNumber} #${item.number}`);
+    } else scroll += delta;
+    draw();
+  });
+  stdout.on('resize', draw);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, quit);
+  if (inbox && process.env.REX_BLOCK) startWatcher();
+  else {
+    startTimer();
+    refresh(inbox ? process.cwd() : undefined);
+  }
 }
 
 if (require.main === module) main(process.argv[2] === 'rex-dev-github');
-module.exports = { clean, quota };
+module.exports = { clean, formatReset, quota, adjustOffset, filterItems, formatError, createInput };
