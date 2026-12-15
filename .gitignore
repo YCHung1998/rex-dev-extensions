@@ -1,0 +1,22 @@
+# Local Rex preferences and temporary files used when saving
+/github.json
+/usage.json
+/github.json.*.tmp
+/usage.json.*.tmp
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Node.js
+node_modules/
+coverage/
+*.log
+
+# macOS and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
