@@ -226,3 +226,17 @@ test('defaultLanguage follows system locale environment variables', () => {
   assert.equal(defaultLanguage({ LANG: 'en_US.UTF-8' }), 'en');
   assert.equal(defaultLanguage({ LC_ALL: 'ja_JP.UTF-8' }), 'en');
 });
+
+const { providers } = require('../providers');
+
+test('every registered provider is a valid setting with its own menu row', () => {
+  const ids = providers.map(p => p.id);
+  assert.deepEqual(parseSettings(JSON.stringify({ providers: ids }), 'usage').providers, ids);
+  const dir = mkdtempSync(join(tmpdir(), 'rex-dev-providers-'));
+  const { rows } = openSettings(join(dir, 'usage.json'), 'usage');
+  rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(rows.filter(([key]) => key === 'providers').map(([, id]) => id), ids);
+  // Antigravity's model groups stay directly under Antigravity, whatever comes after it.
+  const antigravity = rows.findIndex(([key, id]) => key === 'providers' && id === 'antigravity');
+  assert.equal(rows[antigravity + 1][0], 'antigravityGroups');
+});

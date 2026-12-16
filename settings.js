@@ -1,4 +1,5 @@
 const { readFileSync, writeFileSync, renameSync, rmSync } = require('node:fs');
+const { providerIds } = require('./providers');
 
 const labels = {
   'zh-TW': {
@@ -46,7 +47,7 @@ function parseSettings(text, panel) {
   const defaults = defaultsFor(panel);
   const checks = panel === 'github' ? {} : {
     display: v => ['used', 'remaining'].includes(v),
-    providers: v => Array.isArray(v) && v.every(p => ['codex', 'antigravity'].includes(p)),
+    providers: v => Array.isArray(v) && v.every(p => providerIds.includes(p)),
     antigravityGroups: v => Array.isArray(v) && v.every(g => typeof g === 'string' && g.trim()),
     windows: v => Array.isArray(v) && v.every(w => typeof w === 'string' && /^\d+[mhd]$/.test(w)),
   };
@@ -83,8 +84,10 @@ function openSettings(path, panel) {
   const draft = parseSettings(original, panel);
   const options = (key, choices) => [...new Set([...choices, ...(draft[key] ?? [])])].map(value => [key, value]);
   const rows = panel === 'github' ? Object.keys(githubDefaults).map(key => [key]) : [
-    ['language'], ['display'], ['providers', 'codex'], ['providers', 'antigravity'],
-    ...options('antigravityGroups', ['Gemini', 'Claude and GPT']),
+    ['language'], ['display'],
+    ...providerIds.flatMap(id => id === 'antigravity'
+      ? [['providers', id], ...options('antigravityGroups', ['Gemini', 'Claude and GPT'])]
+      : [['providers', id]]),
     ...options('windows', ['5h', '7d']), ['showBar'], ['showReset'],
   ];
   return { original, panel, draft, rows, cursor: 0 };

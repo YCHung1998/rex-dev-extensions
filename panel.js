@@ -4,7 +4,8 @@ const { createInterface, emitKeypressEvents } = require('node:readline');
 const { PassThrough } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const { stdin, stdout } = process;
-const { repository, github, codex, antigravity } = require('./sources');
+const { repository, github } = require('./sources');
+const { providers } = require('./providers');
 const { labels, readSettingsText, parseSettings, visibleGroups, openSettings, toggleSetting, saveSettings } = require('./settings');
 
 const style = (code, text) => `\x1b[${code}m${text}\x1b[0m`;
@@ -151,10 +152,7 @@ function main(inbox) {
   const sources = inbox ? [
     { id: 'showIssues', name: 'Issues', load: signal => github('issue', repo, signal), hint: 'gh auth status' },
     { id: 'showPullRequests', name: 'Pull requests', load: signal => github('pr', repo, signal), hint: 'gh auth status' },
-  ] : [
-    { id: 'codex', name: 'Codex', load: codex, hint: 'codex login status' },
-    { id: 'antigravity', name: 'Antigravity', load: antigravity, hint: 'agy usage' },
-  ];
+  ] : providers.map(provider => ({ ...provider }));
   let active = 0, scroll = 0, loading = false, updated = '', notice = '', query = '', searching = false;
   const selected = [0, 0], offsets = [0, 0];
   let hitMap = [];
