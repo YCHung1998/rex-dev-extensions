@@ -97,4 +97,4 @@ end
 
 rex.action{ name = "dev_panels", title = "GitHub Repository + AI Usage", run = function(ctx) return toggle(ctx) end }
 rex.action{ name = "github_inbox", title = "GitHub: Repository Issues & PRs", run = function(ctx) return toggle(ctx, inbox) end }
-rex.action{ name = "ai_usage", title = "AI Usage: Codex & Antigravity", run = function(ctx) return toggle(ctx, usage) end }
+rex.action{ name = "ai_usage", title = "AI Usage: Codex, Antigravity & Claude Code", run = function(ctx) return toggle(ctx, usage) end }
