@@ -31,22 +31,34 @@ function formatReset(reset, now = Date.now()) {
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${clock(date)}`;
 }
 
-function quota({ window, used, reset }, width, config, now = Date.now()) {
+function formatTokens(n) {
+  for (const [size, unit] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) {
+    if (n >= size) return `${(n / size).toFixed(1)}${unit}`;
+  }
+  return String(n);
+}
+
+function quota(row, width, config, now = Date.now()) {
+  // Local token counts have no quota to compare against: show the count, not a bar.
+  if (row.used == null && Number.isFinite(row.tokens)) {
+    return `  ${clean(row.window || '—').padEnd(3)} ${style(36, formatTokens(row.tokens).padStart(6))} ${dim('tok')}`;
+  }
+  const { window, used, reset } = row;
   const value = used == null || config.display === 'used' ? used : 100 - used;
   const percent = value == null ? '—' : `${value}%`;
   // Low remaining and high consumption are the same warning.
   const color = used == null ? 2 : used >= 95 ? 31 : used >= 80 ? 33 : 32;
-  let row = `  ${clean(window || '—').padEnd(3)} `;
+  let line = `  ${clean(window || '—').padEnd(3)} `;
   if (config.showBar) {
     const size = Math.max(0, Math.min(width - (config.showReset ? 25 : 12), 32));
     const filled = Math.round(size * Math.max(0, Math.min(100, value)) / 100);
-    row += value == null ? ' '.repeat(size) : style(color, '█'.repeat(filled)) + dim('░'.repeat(size - filled));
+    line += value == null ? ' '.repeat(size) : style(color, '█'.repeat(filled)) + dim('░'.repeat(size - filled));
   }
-  row += ` ${style(color, percent.padStart(4))}`;
+  line += ` ${style(color, percent.padStart(4))}`;
   if (config.showReset) {
-    row += `  ${dim(formatReset(reset, now).padStart(11))}`;
+    line += `  ${dim(formatReset(reset, now).padStart(11))}`;
   }
-  return row;
+  return line;
 }
 
 function age(iso) {
@@ -640,4 +652,4 @@ function main(inbox) {
 }
 
 if (require.main === module) main(process.argv[2] === 'rex-dev-github');
-module.exports = { clean, formatReset, quota, adjustOffset, filterItems, formatError, createInput };
+module.exports = { clean, formatReset, formatTokens, quota, adjustOffset, filterItems, formatError, createInput };

@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { PassThrough } = require('node:stream');
 const { codexGroups, agyGroups, repository } = require('../sources');
-const { clean, formatReset, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
+const { clean, formatReset, formatTokens, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
 const { labels, defaultLanguage, openSettings, parseSettings, saveSettings, toggleSetting, visibleGroups } = require('../settings');
 
 test('Codex weekly-only plan has no invented 5h limit; reset is Unix seconds', () => {
@@ -239,4 +239,16 @@ test('every registered provider is a valid setting with its own menu row', () =>
   // Antigravity's model groups stay directly under Antigravity, whatever comes after it.
   const antigravity = rows.findIndex(([key, id]) => key === 'providers' && id === 'antigravity');
   assert.equal(rows[antigravity + 1][0], 'antigravityGroups');
+});
+
+test('token rows show a compact count instead of a percentage bar or reset time', () => {
+  assert.equal(formatTokens(0), '0');
+  assert.equal(formatTokens(999), '999');
+  assert.equal(formatTokens(1_260), '1.3K');
+  assert.equal(formatTokens(48_000_000), '48.0M');
+  assert.equal(formatTokens(2_100_000_000), '2.1B');
+  const config = parseSettings('{}', 'usage');
+  const row = stripVTControlCharacters(quota({ window: '5h', tokens: 1_234_567 }, 28, config));
+  assert.match(row, /^  5h +1\.2M tok$/);
+  assert.doesNotMatch(row, /[█░%]/);
 });
