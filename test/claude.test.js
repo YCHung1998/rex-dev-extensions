@@ -38,3 +38,24 @@ test('claudeGroups counts each reply once and splits 5h / 7d rolling windows', (
     { name: 'Claude Code', rows: [{ window: '5h', tokens: 100 }, { window: '7d', tokens: 1100 }] },
   ]);
 });
+
+test('claude() reads nested session and subagent logs and skips files untouched for 7 days', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rex-dev-claude-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  mkdirSync(join(dir, 'proj', 'sess', 'subagents'), { recursive: true });
+  const twice = reply('m1', now - 60_000, { output_tokens: 10 });
+  writeFileSync(join(dir, 'proj', 'sess.jsonl'), `${twice}\n${twice}\n`);
+  writeFileSync(join(dir, 'proj', 'sess', 'subagents', 'agent-1.jsonl'), reply('m2', now - 2 * 3600_000, { output_tokens: 5 }) + '\n');
+  // Content looks recent, but the file itself has not changed for 8 days, so it is not read.
+  const old = join(dir, 'proj', 'old.jsonl');
+  writeFileSync(old, reply('m3', now - 60_000, { output_tokens: 999 }) + '\n');
+  const eightDaysAgo = (now - 8 * 86_400_000) / 1000;
+  utimesSync(old, eightDaysAgo, eightDaysAgo);
+  const [group] = await claude(undefined, { dir, now });
+  assert.deepEqual(group.rows, [{ window: '5h', tokens: 15 }, { window: '7d', tokens: 15 }]);
+});
+
+test('claude() reports a missing log directory as ENOENT so the panel shows its hint', async () => {
+  await assert.rejects(claude(undefined, { dir: join(tmpdir(), 'rex-dev-no-such-claude-dir') }), { code: 'ENOENT' });
+});

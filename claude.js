@@ -1,3 +1,10 @@
+const { createReadStream } = require('node:fs');
+const { readdir, stat } = require('node:fs/promises');
+const { homedir } = require('node:os');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+const { addAbortSignal } = require('node:stream');
+
 const COUNTERS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'];
 const WINDOWS = [['5h', 5 * 3600_000], ['7d', 7 * 86_400_000]];
 
@@ -32,4 +39,49 @@ function claudeGroups(entries, now = Date.now()) {
   return [{ name: 'Claude Code', rows: WINDOWS.map(([window], i) => ({ window, tokens: totals[i] })) }];
 }
 
-module.exports = { usageEntry, claudeGroups };
+function claudeDir(env = process.env) {
+  return join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+}
+
+// Session logs sit at <project>/<session>.jsonl, subagent logs one level deeper.
+async function* logFiles(dir, since) {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return; // removed while scanning
+    throw error;
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* logFiles(path, since);
+    else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      const info = await stat(path).catch(() => null);
+      if (info && info.mtimeMs >= since) yield { path, mtimeMs: info.mtimeMs, size: info.size };
+    }
+  }
+}
+
+async function readEntries(file, signal) {
+  const entries = [];
+  const input = createReadStream(file.path, { encoding: 'utf8' });
+  if (signal) addAbortSignal(signal, input);
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    const entry = usageEntry(line);
+    if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
+async function claude(signal, { dir = claudeDir(), now = Date.now() } = {}) {
+  await stat(dir); // ENOENT: Claude Code has not run on this machine (or CLAUDE_CONFIG_DIR is wrong)
+  const since = now - WINDOWS.at(-1)[1];
+  const entries = [];
+  for await (const file of logFiles(dir, since)) {
+    signal?.throwIfAborted();
+    for (const entry of await readEntries(file, signal)) entries.push(entry);
+  }
+  return claudeGroups(entries, now);
+}
+
+module.exports = { usageEntry, claudeGroups, claude, claudeDir };
