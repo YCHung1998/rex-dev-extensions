@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { PassThrough } = require('node:stream');
 const { codexGroups, agyGroups, repository } = require('../sources');
-const { clean, formatReset, formatTokens, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
+const { clean, formatReset, formatTokens, groupTitle, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
 const { labels, defaultLanguage, openSettings, parseSettings, saveSettings, toggleSetting, visibleGroups } = require('../settings');
 
 test('Codex weekly-only plan has no invented 5h limit; reset is Unix seconds', () => {
@@ -251,4 +251,16 @@ test('token rows show a compact count instead of a percentage bar or reset time'
   const row = stripVTControlCharacters(quota({ window: '5h', tokens: 1_234_567 }, 28, config));
   assert.match(row, /^  5h +1\.2M tok$/);
   assert.doesNotMatch(row, /[█░%]/);
+});
+
+test('plan usage older than 15 minutes says when it was last updated', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+  const claude = { id: 'claude', name: 'Claude Code' };
+  assert.equal(groupTitle(claude, { name: 'Claude Code', updated: now - 5 * 60_000 }, labels.en, now), 'Claude Code');
+  assert.equal(groupTitle(claude, { name: 'Claude Code', updated: now - 40 * 60_000 }, labels.en, now), 'Claude Code · updated 40m ago');
+  assert.equal(groupTitle(claude, { name: 'Claude Code', updated: now - 3 * 3600_000 }, labels['zh-TW'], now), 'Claude Code · 3h 前更新');
+  assert.equal(groupTitle({ id: 'antigravity', name: 'Antigravity' }, { name: 'Gemini' }, labels.en, now), 'Antigravity · Gemini');
+  const rows = [{ window: '5h', used: 7 }];
+  assert.deepEqual(visibleGroups([{ name: 'Claude Code', updated: 5, rows }], 'claude', parseSettings('{}', 'usage')),
+    [{ name: 'Claude Code', updated: 5, rows }]);
 });

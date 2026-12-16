@@ -1,5 +1,5 @@
 const { createReadStream } = require('node:fs');
-const { readdir, stat } = require('node:fs/promises');
+const { readdir, readFile, stat } = require('node:fs/promises');
 const { homedir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -86,7 +86,40 @@ async function readEntries(file, signal) {
   return entries;
 }
 
-async function claude(signal, { dir = claudeDir(), now = Date.now() } = {}) {
+// Where claude-statusline.js keeps the plan usage Claude Code last reported.
+function statusFile(env = process.env) {
+  return join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'rex-dev-extensions', 'claude-rate-limits.json');
+}
+
+// Saved status line data -> quota rows like Codex, or null when there is nothing usable.
+// A window past its reset shows a dash: the old percentage no longer applies.
+function planGroups(saved, now = Date.now()) {
+  const limits = saved?.rate_limits;
+  if (!limits || typeof limits !== 'object') return null;
+  const rows = [['5h', limits.five_hour], ['7d', limits.seven_day]]
+    .filter(([, window]) => window && typeof window === 'object')
+    .map(([window, { used_percentage: used, resets_at: resetsAt }]) => {
+      const reset = Number.isFinite(resetsAt) ? resetsAt * 1000 : null;
+      const live = Number.isFinite(used) && (reset == null || reset > now);
+      return { window, used: live ? Math.round(used) : null, reset: live ? reset : null };
+    });
+  if (!rows.length) return null;
+  return [{ name: 'Claude Code', updated: Number.isFinite(saved.saved_at) ? saved.saved_at : null, rows }];
+}
+
+async function readSaved(path) {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+// Plan usage (%) when the status line hook has saved it, otherwise tokens from local logs.
+async function claude(signal, { dir = claudeDir(), status = statusFile(), now = Date.now() } = {}) {
+  const plan = planGroups(await readSaved(status), now);
+  if (plan) return plan;
   await stat(dir); // ENOENT: Claude Code has not run on this machine (or CLAUDE_CONFIG_DIR is wrong)
   const since = now - WINDOWS.at(-1)[1];
   const entries = [];
@@ -100,4 +133,4 @@ async function claude(signal, { dir = claudeDir(), now = Date.now() } = {}) {
   return claudeGroups(entries, now);
 }
 
-module.exports = { usageEntry, claudeGroups, claude, claudeDir };
+module.exports = { usageEntry, claudeGroups, planGroups, claude, claudeDir, statusFile };

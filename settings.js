@@ -15,6 +15,7 @@ const labels = {
     notGit: '目前目錄不是 Git repo', remoteError: '無法讀取 Git remote', noRepo: '目前沒有 GitHub repo',
     linkError: '無法開啟 GitHub 連結', watchError: '無法追蹤 Rex 工作目錄 · 按 r 重連', open: '↵ 開啟', switch: 'Tab 切換',
     searchHint: '/ 篩選', searchControls: '↵ 套用  Esc 清除', copiedUrl: '已複製連結', copiedNumber: '已複製', copyError: '無法複製到剪貼簿',
+    updatedAgo: '{age} 前更新',
   },
   en: {
     used: 'Usage  /  Used %', remaining: 'Usage  /  Remaining %', reset: 'Reset',
@@ -29,6 +30,7 @@ const labels = {
     notGit: 'Not a Git repository', remoteError: 'Cannot read Git remote', noRepo: 'No GitHub repository',
     linkError: 'Cannot open GitHub link', watchError: 'Lost Rex directory · Press r to reconnect', open: '↵ open', switch: 'Tab',
     searchHint: '/ filter', searchControls: '↵ Apply  Esc Clear', copiedUrl: 'Copied link', copiedNumber: 'Copied', copyError: 'Cannot copy to clipboard',
+    updatedAgo: 'updated {age} ago',
   },
 };
 
@@ -65,7 +67,7 @@ function visibleGroups(groups, provider, config) {
   for (const group of groups) {
     if (provider === 'antigravity' && config.antigravityGroups && !config.antigravityGroups.includes(group.name)) continue;
     const rows = config.windows ? group.rows.filter(row => config.windows.includes(row.window)) : group.rows;
-    if (rows.length) result.push({ name: group.name, rows });
+    if (rows.length) result.push({ ...group, rows });
   }
   return result;
 }

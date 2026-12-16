@@ -61,12 +61,21 @@ function quota(row, width, config, now = Date.now()) {
   return line;
 }
 
-function age(iso) {
-  const mins = Math.floor((Date.now() - Date.parse(iso)) / 60000);
+function age(iso, now = Date.now()) {
+  const mins = Math.floor((now - Date.parse(iso)) / 60000);
   if (!Number.isFinite(mins)) return '';
   const safe = Math.max(0, mins);
   if (safe < 60) return `${safe}m`;
   return safe < 1440 ? `${Math.floor(safe / 60)}h` : `${Math.floor(safe / 1440)}d`;
+}
+
+// Plan usage arrives only while Claude Code runs, so say when older data was last updated.
+const STALE_MS = 15 * 60_000;
+
+function groupTitle(source, group, text, now = Date.now()) {
+  const name = source.id === 'antigravity' ? `${source.name} · ${group.name}` : group.name;
+  if (!Number.isFinite(group.updated) || now - group.updated < STALE_MS) return name;
+  return `${name} · ${text.updatedAgo.replace('{age}', age(new Date(group.updated).toISOString(), now))}`;
 }
 
 function adjustOffset(pos, offset, slots, total) {
@@ -259,8 +268,7 @@ function main(inbox) {
       }
       const groups = visibleGroups(source.data, source.id, config);
       for (const group of groups) {
-        const name = source.id === 'antigravity' ? `${source.name} · ${group.name}` : group.name;
-        rows.push({ text: ` ${accent(clean(name))}` });
+        rows.push({ text: ` ${accent(clean(groupTitle(source, group, text)))}` });
         for (const row of group.rows) rows.push({ text: quota(row, stdout.columns, config) });
       }
       if (source.error && groups.length) rows.push({ text: `  ${source.error}` });
@@ -652,4 +660,4 @@ function main(inbox) {
 }
 
 if (require.main === module) main(process.argv[2] === 'rex-dev-github');
-module.exports = { clean, formatReset, formatTokens, quota, adjustOffset, filterItems, formatError, createInput };
+module.exports = { clean, formatReset, formatTokens, groupTitle, quota, adjustOffset, filterItems, formatError, createInput };

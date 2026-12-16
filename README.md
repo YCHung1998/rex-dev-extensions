@@ -11,7 +11,7 @@ These instructions are for macOS. You need Rex, Git, and Node.js (version 24 rec
 | GitHub issues and pull requests | [GitHub CLI](https://cli.github.com/) | `gh auth login` |
 | Codex usage | Codex CLI with `codex app-server --stdio` support | Run `codex login` and sign in with your ChatGPT account |
 | Antigravity usage | Antigravity CLI with `agy usage --json` support | `agy login` |
-| Claude Code usage | [Claude Code](https://code.claude.com/docs) | None. The panel reads local logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) |
+| Claude Code usage | [Claude Code](https://code.claude.com/docs) | None. For plan usage %, add the status line command below |
 
 Sign in only to the services you want to use. The panels reuse your CLI sessions, so you don't need to put tokens in a configuration file.
 
@@ -88,7 +88,19 @@ Filter by the 5-hour or 7-day quota window, switch between **used** and **remain
 
 The panel shows only the quota windows each service reports. For example, if Codex reports only a weekly limit, you won't see a 5-hour row. Reset times show a countdown when within 24 hours and a local date and time otherwise. A dash (`—`) means the service didn't provide a value.
 
-**Claude Code** is off by default; turn it on in settings. It shows the tokens used in the last 5 hours and the last 7 days, read from Claude Code's local session logs (including subagents) and counting input, output, cache-write, and cache-read tokens. These are rolling windows rather than your plan's quota, so the rows show a token count instead of a percentage and have no reset time.
+**Claude Code** is off by default; turn it on in settings. It has two modes:
+
+- **Plan usage (%)**, shown like Codex with reset times. Claude Code reports your plan's 5-hour and 7-day usage only to its [status line](https://code.claude.com/docs/en/statusline) (Pro, Max, and Ultra plans, after the first response in a session), so add `claude-statusline.js` as your status line command in `~/.claude/settings.json`:
+
+  ```json
+  "statusLine": {
+    "type": "command",
+    "command": "node ~/.config/rex/rex-dev-extensions/claude-statusline.js"
+  }
+  ```
+
+  If you already have a status line command, pass it as one quoted argument, and it keeps working with the same input: `node ~/.config/rex/rex-dev-extensions/claude-statusline.js 'your existing command'`. The script saves only `rate_limits` to `~/.cache/rex-dev-extensions/claude-rate-limits.json` (or under `$XDG_CACHE_HOME`), readable only by you. The numbers update while Claude Code runs; when they're more than 15 minutes old, the panel says when they were last updated, and a window past its reset time shows a dash.
+- **Tokens**, used until that file exists. The panel totals the tokens in Claude Code's local session logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), including subagents, for the last 5 hours and 7 days, counting input, output, cache-write, and cache-read tokens. These are rolling windows rather than your plan's quota, so the rows show a count instead of a percentage.
 
 ### Local preferences
 
