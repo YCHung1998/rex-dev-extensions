@@ -1,6 +1,6 @@
 # Rex Dev Extensions
 
-Two panels for [Rex](https://www.superlogical.com/rex/docs) show open GitHub issues and pull requests for your current repository, along with your Codex and Antigravity usage. Open either panel on its own or stack both on the right side of your tab. Your terminal keeps focus.
+Two panels for [Rex](https://www.superlogical.com/rex/docs) show open GitHub issues and pull requests for your current repository, along with your Codex, Antigravity, and Claude Code usage. Open either panel on its own or stack both on the right side of your tab. Your terminal keeps focus.
 
 ## Quick start
 
@@ -11,6 +11,7 @@ These instructions are for macOS. You need Rex, Git, and Node.js (version 24 rec
 | GitHub issues and pull requests | [GitHub CLI](https://cli.github.com/) | `gh auth login` |
 | Codex usage | Codex CLI with `codex app-server --stdio` support | Run `codex login` and sign in with your ChatGPT account |
 | Antigravity usage | Antigravity CLI with `agy usage --json` support | `agy login` |
+| Claude Code usage | [Claude Code](https://code.claude.com/docs) | None. The panel reads local logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) |
 
 Sign in only to the services you want to use. The panels reuse your CLI sessions, so you don't need to put tokens in a configuration file.
 
@@ -81,11 +82,13 @@ The panel shows up to 30 open issues and 30 open pull requests (`30+` when more 
 
 ### AI usage
 
-Choose which services to show: Codex, Antigravity, or both. For Antigravity, you can also select the **Gemini** and **Claude and GPT** model groups independently.
+Choose which services to show: Codex, Antigravity, Claude Code, or any combination. For Antigravity, you can also select the **Gemini** and **Claude and GPT** model groups independently.
 
 Filter by the 5-hour or 7-day quota window, switch between **used** and **remaining** percentages, and show or hide progress bars and reset times.
 
 The panel shows only the quota windows each service reports. For example, if Codex reports only a weekly limit, you won't see a 5-hour row. Reset times show a countdown when within 24 hours and a local date and time otherwise. A dash (`—`) means the service didn't provide a value.
+
+**Claude Code** is off by default; turn it on in settings. It shows the tokens used in the last 5 hours and the last 7 days, read from Claude Code's local session logs (including subagents) and counting input, output, cache-write, and cache-read tokens. These are rolling windows rather than your plan's quota, so the rows show a token count instead of a percentage and have no reset time.
 
 ### Local preferences
 
@@ -98,5 +101,5 @@ From the extension directory, run `git pull --ff-only`, then `rex config check &
 To run the tests, use the following command from the extension directory. You don't need to sign in to GitHub or either AI service.
 
 ```sh
-node --test test/panel.test.js
+node --test test/*.test.js
 ```
