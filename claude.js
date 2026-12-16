@@ -28,12 +28,20 @@ function usageEntry(line) {
   return { key: `${record.message.id}:${record.requestId}`, time, tokens };
 }
 
+// One reply can appear on many lines: streamed duplicates a few seconds apart, and copies in a
+// continued session with every counter at 0. Merge them so the result never depends on file
+// order: the largest count is the reply's real usage, the earliest timestamp is when it happened.
 function claudeGroups(entries, now = Date.now()) {
-  const seen = new Set();
-  const totals = WINDOWS.map(() => 0);
+  const replies = new Map();
   for (const { key, time, tokens } of entries) {
-    if (seen.has(key) || time > now) continue;
-    seen.add(key);
+    const known = replies.get(key);
+    replies.set(key, known
+      ? { time: Math.min(known.time, time), tokens: Math.max(known.tokens, tokens) }
+      : { time, tokens });
+  }
+  const totals = WINDOWS.map(() => 0);
+  for (const { time, tokens } of replies.values()) {
+    if (time > now) continue;
     WINDOWS.forEach(([, span], i) => {
       if (now - time <= span) totals[i] += tokens;
     });

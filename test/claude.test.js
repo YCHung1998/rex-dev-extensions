@@ -78,3 +78,21 @@ test('claude() reuses parsed results until a file changes', async t => {
   appendFileSync(file, reply('m2', now - 60_000, { output_tokens: 5 }) + '\n');
   assert.equal((await claude(undefined, { dir, now }))[0].rows[0].tokens, 104);
 });
+
+test('claudeGroups keeps the full count when a reply is copied elsewhere with zeroed usage, in any order', () => {
+  // Seen in real logs: a continued session repeats an earlier reply with all counters at 0,
+  // and the duplicate lines of one reply carry timestamps a few seconds apart.
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  const real = { key: 'm:1', time: now - 2 * 86_400_000, tokens: 310_264 };
+  const later = { ...real, time: real.time + 9_000 };
+  const zeroed = { ...real, tokens: 0 };
+  const expected = [{ name: 'Claude Code', rows: [{ window: '5h', tokens: 0 }, { window: '7d', tokens: 310_264 }] }];
+  assert.deepEqual(claudeGroups([real, later, zeroed], now), expected);
+  assert.deepEqual(claudeGroups([zeroed, later, real], now), expected);
+  // The earliest timestamp decides the window, whatever order the lines arrive in.
+  const edge = now - 5 * 3600_000;
+  const inside = { key: 'e:1', time: edge, tokens: 3 };
+  const outside = { key: 'e:1', time: edge - 1, tokens: 3 };
+  assert.equal(claudeGroups([inside, outside], now)[0].rows[0].tokens, 0);
+  assert.equal(claudeGroups([outside, inside], now)[0].rows[0].tokens, 0);
+});
