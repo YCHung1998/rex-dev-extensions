@@ -7,6 +7,8 @@ const { addAbortSignal } = require('node:stream');
 
 const COUNTERS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'];
 const WINDOWS = [['5h', 5 * 3600_000], ['7d', 7 * 86_400_000]];
+// path -> { mtimeMs, size, entries }. Session logs only grow, so (mtime, size) is a safe change check.
+const cache = new Map();
 
 // One Claude Code log line -> { key, time, tokens } for an assistant reply, otherwise null.
 // The same reply is often logged on several lines, so `key` identifies it for de-duplication.
@@ -63,6 +65,8 @@ async function* logFiles(dir, since) {
 }
 
 async function readEntries(file, signal) {
+  const hit = cache.get(file.path);
+  if (hit && hit.mtimeMs === file.mtimeMs && hit.size === file.size) return hit.entries;
   const entries = [];
   const input = createReadStream(file.path, { encoding: 'utf8' });
   if (signal) addAbortSignal(signal, input);
@@ -70,6 +74,7 @@ async function readEntries(file, signal) {
     const entry = usageEntry(line);
     if (entry) entries.push(entry);
   }
+  cache.set(file.path, { mtimeMs: file.mtimeMs, size: file.size, entries });
   return entries;
 }
 
@@ -77,10 +82,13 @@ async function claude(signal, { dir = claudeDir(), now = Date.now() } = {}) {
   await stat(dir); // ENOENT: Claude Code has not run on this machine (or CLAUDE_CONFIG_DIR is wrong)
   const since = now - WINDOWS.at(-1)[1];
   const entries = [];
+  const scanned = new Set();
   for await (const file of logFiles(dir, since)) {
     signal?.throwIfAborted();
+    scanned.add(file.path);
     for (const entry of await readEntries(file, signal)) entries.push(entry);
   }
+  for (const path of cache.keys()) if (!scanned.has(path)) cache.delete(path);
   return claudeGroups(entries, now);
 }
 

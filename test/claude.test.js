@@ -59,3 +59,22 @@ test('claude() reads nested session and subagent logs and skips files untouched 
 test('claude() reports a missing log directory as ENOENT so the panel shows its hint', async () => {
   await assert.rejects(claude(undefined, { dir: join(tmpdir(), 'rex-dev-no-such-claude-dir') }), { code: 'ENOENT' });
 });
+
+test('claude() reuses parsed results until a file changes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rex-dev-claude-cache-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now();
+  const file = join(dir, 'proj', 'sess.jsonl');
+  mkdirSync(join(dir, 'proj'));
+  const stamp = Math.floor(now / 1000) - 60; // whole seconds, so restoring it is exact
+  writeFileSync(file, reply('m1', now - 60_000, { output_tokens: 10 }) + '\n');
+  utimesSync(file, stamp, stamp);
+  assert.equal((await claude(undefined, { dir, now }))[0].rows[0].tokens, 10);
+  // Same size and mtime: the cached result is used, even though the bytes differ.
+  writeFileSync(file, reply('m1', now - 60_000, { output_tokens: 99 }) + '\n');
+  utimesSync(file, stamp, stamp);
+  assert.equal((await claude(undefined, { dir, now }))[0].rows[0].tokens, 10);
+  // A real change (new size) is read again.
+  appendFileSync(file, reply('m2', now - 60_000, { output_tokens: 5 }) + '\n');
+  assert.equal((await claude(undefined, { dir, now }))[0].rows[0].tokens, 104);
+});
