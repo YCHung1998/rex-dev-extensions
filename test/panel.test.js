@@ -7,7 +7,8 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { PassThrough } = require('node:stream');
 const { codexGroups, agyGroups, repository } = require('../sources');
-const { clean, formatReset, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
+const { clean, formatReset, formatTokens, groupTitle, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
+const { planGroups } = require('../claude');
 const { labels, defaultLanguage, openSettings, parseSettings, saveSettings, toggleSetting, visibleGroups } = require('../settings');
 
 test('Codex weekly-only plan has no invented 5h limit; reset is Unix seconds', () => {
@@ -225,4 +226,84 @@ test('defaultLanguage follows system locale environment variables', () => {
   assert.equal(defaultLanguage({ LANG: 'zh-Hant-TW' }), 'zh-TW');
   assert.equal(defaultLanguage({ LANG: 'en_US.UTF-8' }), 'en');
   assert.equal(defaultLanguage({ LC_ALL: 'ja_JP.UTF-8' }), 'en');
+});
+
+const { providers } = require('../providers');
+
+test('every registered provider is a valid setting with its own menu row', () => {
+  const ids = providers.map(p => p.id);
+  assert.deepEqual(parseSettings(JSON.stringify({ providers: ids }), 'usage').providers, ids);
+  const dir = mkdtempSync(join(tmpdir(), 'rex-dev-providers-'));
+  const { rows } = openSettings(join(dir, 'usage.json'), 'usage');
+  rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(rows.filter(([key]) => key === 'providers').map(([, id]) => id), ids);
+  // Antigravity's model groups stay directly under Antigravity, whatever comes after it.
+  const antigravity = rows.findIndex(([key, id]) => key === 'providers' && id === 'antigravity');
+  assert.equal(rows[antigravity + 1][0], 'antigravityGroups');
+});
+
+test('token rows show a compact count instead of a percentage bar or reset time', () => {
+  assert.equal(formatTokens(0), '0');
+  assert.equal(formatTokens(999), '999');
+  assert.equal(formatTokens(1_260), '1.3K');
+  assert.equal(formatTokens(48_000_000), '48.0M');
+  assert.equal(formatTokens(2_100_000_000), '2.1B');
+  const config = parseSettings('{}', 'usage');
+  const row = stripVTControlCharacters(quota({ window: '5h', tokens: 1_234_567 }, 28, config));
+  assert.match(row, /^  5h +1\.2M tok$/);
+  assert.doesNotMatch(row, /[█░%]/);
+});
+
+test('plan usage older than 15 minutes says when it was last updated', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+  const claude = { id: 'claude', name: 'Claude Code' };
+  const group = minutes => ({ name: 'Claude Code', rows: [{ window: '5h', used: 7, reset: now + 3600_000, observed: now - minutes * 60_000, clearsAtReset: true }] });
+  assert.equal(groupTitle(claude, group(5), labels.en, now), 'Claude Code');
+  assert.equal(groupTitle(claude, group(40), labels.en, now), 'Claude Code · updated 40m ago');
+  assert.equal(groupTitle(claude, group(180), labels['zh-TW'], now), 'Claude Code · 3h 前更新');
+  assert.equal(groupTitle({ id: 'antigravity', name: 'Antigravity' }, { name: 'Gemini', rows: [] }, labels.en, now), 'Antigravity · Gemini');
+});
+
+test('B5: the age comes only from percentages on screen, not hidden or expired windows', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+  const claude = { id: 'claude', name: 'Claude Code' };
+  const data = { windows: {
+    five_hour: { used_percentage: 7, resets_at: now / 1000 + 3600, observed_at: now - 60_000 },
+    seven_day: { used_percentage: 60, resets_at: now / 1000 + 86_400, observed_at: now - 40 * 60_000 },
+  } };
+  const groups = planGroups(data, now);
+  const title = windows => {
+    const [group] = visibleGroups(groups, 'claude', parseSettings(JSON.stringify({ windows }), 'usage'));
+    return groupTitle(claude, group, labels.en, now);
+  };
+  assert.equal(title(['5h']), 'Claude Code');
+  assert.equal(title(['7d']), 'Claude Code · updated 40m ago');
+  assert.equal(title(['5h', '7d']), 'Claude Code · updated 40m ago');
+  // An old window that has since reset shows a dash and no longer dates the group.
+  const fresh = { windows: {
+    five_hour: { used_percentage: 7, resets_at: now / 1000 + 60, observed_at: now - 50 * 60_000 },
+    seven_day: { used_percentage: 60, resets_at: now / 1000 + 86_400, observed_at: now - 60_000 },
+  } };
+  const [group] = planGroups(fresh, now);
+  assert.equal(groupTitle(claude, group, labels.en, now), 'Claude Code · updated 50m ago');
+  assert.equal(groupTitle(claude, group, labels.en, now + 120_000), 'Claude Code');
+});
+
+test('B3: a Claude window that resets after loading is drawn as a dash, in used and remaining mode', () => {
+  const loaded = Date.parse('2026-12-17T11:59:00Z');
+  const reset = Date.parse('2026-12-17T12:00:00Z');
+  const data = { windows: { five_hour: { used_percentage: 95, resets_at: reset / 1000, observed_at: loaded } } };
+  const [row] = planGroups(data, loaded)[0].rows; // loaded a minute before reset, never reloaded
+  for (const display of ['used', 'remaining']) {
+    const config = parseSettings(JSON.stringify({ display }), 'usage');
+    assert.match(stripVTControlCharacters(quota(row, 40, config, loaded)), display === 'used' ? /95%/ : /5%/);
+    for (const now of [reset, reset + 60_000]) {
+      const line = stripVTControlCharacters(quota(row, 40, config, now));
+      assert.doesNotMatch(line, /\d+%|█|0m/, `${display} at ${now - reset}ms`);
+      assert.match(line, /—/);
+    }
+  }
+  // Codex and Antigravity rows are unchanged: they refresh with each load.
+  const codex = { window: '5h', used: 95, reset };
+  assert.match(stripVTControlCharacters(quota(codex, 40, parseSettings('{}', 'usage'), reset + 60_000)), /95%/);
 });

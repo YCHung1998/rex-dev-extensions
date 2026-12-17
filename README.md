@@ -1,6 +1,6 @@
 # Rex Dev Extensions
 
-Two panels for [Rex](https://www.superlogical.com/rex/docs) show open GitHub issues and pull requests for your current repository, along with your Codex and Antigravity usage. Open either panel on its own or stack both on the right side of your tab. Your terminal keeps focus.
+Two panels for [Rex](https://www.superlogical.com/rex/docs) show open GitHub issues and pull requests for your current repository, along with your Codex, Antigravity, and Claude Code usage. Open either panel on its own or stack both on the right side of your tab. Your terminal keeps focus.
 
 ## Quick start
 
@@ -11,6 +11,7 @@ These instructions are for macOS. You need Rex, Git, and Node.js (version 24 rec
 | GitHub issues and pull requests | [GitHub CLI](https://cli.github.com/) | `gh auth login` |
 | Codex usage | Codex CLI with `codex app-server --stdio` support | Run `codex login` and sign in with your ChatGPT account |
 | Antigravity usage | Antigravity CLI with `agy usage --json` support | `agy login` |
+| Claude Code usage | [Claude Code](https://code.claude.com/docs) | None. For plan usage %, add the status line command below |
 
 Sign in only to the services you want to use. The panels reuse your CLI sessions, so you don't need to put tokens in a configuration file.
 
@@ -81,11 +82,25 @@ The panel shows up to 30 open issues and 30 open pull requests (`30+` when more 
 
 ### AI usage
 
-Choose which services to show: Codex, Antigravity, or both. For Antigravity, you can also select the **Gemini** and **Claude and GPT** model groups independently.
+Choose which services to show: Codex, Antigravity, Claude Code, or any combination. For Antigravity, you can also select the **Gemini** and **Claude and GPT** model groups independently.
 
 Filter by the 5-hour or 7-day quota window, switch between **used** and **remaining** percentages, and show or hide progress bars and reset times.
 
 The panel shows only the quota windows each service reports. For example, if Codex reports only a weekly limit, you won't see a 5-hour row. Reset times show a countdown when within 24 hours and a local date and time otherwise. A dash (`—`) means the service didn't provide a value.
+
+**Claude Code** is off by default; turn it on in settings. It has two modes:
+
+- **Plan usage (%)**, shown like Codex with reset times. Claude Code reports your plan's 5-hour and 7-day usage only to its [status line](https://code.claude.com/docs/en/statusline) (Pro, Max, and Ultra plans, after the first response in a session), so add `claude-statusline.js` as your status line command in `~/.claude/settings.json`:
+
+  ```json
+  "statusLine": {
+    "type": "command",
+    "command": "node ~/.config/rex/rex-dev-extensions/claude-statusline.js"
+  }
+  ```
+
+  If you already have a status line command, pass it as one quoted argument, and it keeps working with the same input: `node ~/.config/rex/rex-dev-extensions/claude-statusline.js 'your existing command'`. The script saves only the usage percentages and reset times, readable only by you, under `~/.cache/rex-dev-extensions/claude-usage/` (or under `$XDG_CACHE_HOME`), in one folder per Claude Code profile: a profile chosen with `CLAUDE_CONFIG_DIR` never shows another profile's usage, and the panel shows the profile of its own environment. Each new reading is a new file that is never changed, and older readings are removed once a newer one replaces them, so sessions running at once can't overwrite each other: within a window, usage only goes up, and a lower number counts only when a new window starts. A reading is dated by the last response its session received, so an idle session repeating old numbers never makes them look current. The numbers update while Claude Code runs; when the numbers on screen are more than 15 minutes old, the panel says when they were last updated, and a window past its reset time shows a dash, even before the panel refreshes.
+- **Tokens**, used until that file exists. The panel totals the tokens in Claude Code's local session logs under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), including subagents, for the last 5 hours and 7 days, counting input, output, cache-write, and cache-read tokens. These are rolling windows rather than your plan's quota, so the rows show a count instead of a percentage. If a log can't be read (for example, a permission error), the panel shows an error instead of a smaller total.
 
 ### Local preferences
 
@@ -98,5 +113,5 @@ From the extension directory, run `git pull --ff-only`, then `rex config check &
 To run the tests, use the following command from the extension directory. You don't need to sign in to GitHub or either AI service.
 
 ```sh
-node --test test/panel.test.js
+node --test test/*.test.js
 ```

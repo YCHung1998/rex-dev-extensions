@@ -4,7 +4,8 @@ const { createInterface, emitKeypressEvents } = require('node:readline');
 const { PassThrough } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const { stdin, stdout } = process;
-const { repository, github, codex, antigravity } = require('./sources');
+const { repository, github } = require('./sources');
+const { providers } = require('./providers');
 const { labels, readSettingsText, parseSettings, visibleGroups, openSettings, toggleSetting, saveSettings } = require('./settings');
 
 const style = (code, text) => `\x1b[${code}m${text}\x1b[0m`;
@@ -30,30 +31,61 @@ function formatReset(reset, now = Date.now()) {
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${clock(date)}`;
 }
 
-function quota({ window, used, reset }, width, config, now = Date.now()) {
+function formatTokens(n) {
+  for (const [size, unit] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) {
+    if (n >= size) return `${(n / size).toFixed(1)}${unit}`;
+  }
+  return String(n);
+}
+
+// A Claude window can reset between two loads: once it has, its old percentage is meaningless.
+const pastReset = (row, now) => row.clearsAtReset && Number.isFinite(row.reset) && row.reset <= now;
+
+function quota(row, width, config, now = Date.now()) {
+  // Local token counts have no quota to compare against: show the count, not a bar.
+  if (row.used == null && Number.isFinite(row.tokens)) {
+    return `  ${clean(row.window || '—').padEnd(3)} ${style(36, formatTokens(row.tokens).padStart(6))} ${dim('tok')}`;
+  }
+  const { window, used, reset } = pastReset(row, now) ? { ...row, used: null, reset: null } : row;
   const value = used == null || config.display === 'used' ? used : 100 - used;
   const percent = value == null ? '—' : `${value}%`;
   // Low remaining and high consumption are the same warning.
   const color = used == null ? 2 : used >= 95 ? 31 : used >= 80 ? 33 : 32;
-  let row = `  ${clean(window || '—').padEnd(3)} `;
+  let line = `  ${clean(window || '—').padEnd(3)} `;
   if (config.showBar) {
     const size = Math.max(0, Math.min(width - (config.showReset ? 25 : 12), 32));
     const filled = Math.round(size * Math.max(0, Math.min(100, value)) / 100);
-    row += value == null ? ' '.repeat(size) : style(color, '█'.repeat(filled)) + dim('░'.repeat(size - filled));
+    line += value == null ? ' '.repeat(size) : style(color, '█'.repeat(filled)) + dim('░'.repeat(size - filled));
   }
-  row += ` ${style(color, percent.padStart(4))}`;
+  line += ` ${style(color, percent.padStart(4))}`;
   if (config.showReset) {
-    row += `  ${dim(formatReset(reset, now).padStart(11))}`;
+    line += `  ${dim(formatReset(reset, now).padStart(11))}`;
   }
-  return row;
+  return line;
 }
 
-function age(iso) {
-  const mins = Math.floor((Date.now() - Date.parse(iso)) / 60000);
+function age(iso, now = Date.now()) {
+  const mins = Math.floor((now - Date.parse(iso)) / 60000);
   if (!Number.isFinite(mins)) return '';
   const safe = Math.max(0, mins);
   if (safe < 60) return `${safe}m`;
   return safe < 1440 ? `${Math.floor(safe / 60)}h` : `${Math.floor(safe / 1440)}d`;
+}
+
+// Plan usage arrives only while Claude Code runs, so say when older data was last updated.
+const STALE_MS = 15 * 60_000;
+
+// Date only the rows on screen that still show a value, so a hidden or expired window never
+// makes the visible ones look old.
+function groupTitle(source, group, text, now = Date.now()) {
+  const name = source.id === 'antigravity' ? `${source.name} · ${group.name}` : group.name;
+  const observed = (group.rows || [])
+    .filter(row => row.used != null && Number.isFinite(row.observed) && !pastReset(row, now))
+    .map(row => row.observed);
+  if (!observed.length) return name;
+  const updated = Math.min(...observed);
+  if (now - updated < STALE_MS) return name;
+  return `${name} · ${text.updatedAgo.replace('{age}', age(new Date(updated).toISOString(), now))}`;
 }
 
 function adjustOffset(pos, offset, slots, total) {
@@ -151,10 +183,7 @@ function main(inbox) {
   const sources = inbox ? [
     { id: 'showIssues', name: 'Issues', load: signal => github('issue', repo, signal), hint: 'gh auth status' },
     { id: 'showPullRequests', name: 'Pull requests', load: signal => github('pr', repo, signal), hint: 'gh auth status' },
-  ] : [
-    { id: 'codex', name: 'Codex', load: codex, hint: 'codex login status' },
-    { id: 'antigravity', name: 'Antigravity', load: antigravity, hint: 'agy usage' },
-  ];
+  ] : providers.map(provider => ({ ...provider }));
   let active = 0, scroll = 0, loading = false, updated = '', notice = '', query = '', searching = false;
   const selected = [0, 0], offsets = [0, 0];
   let hitMap = [];
@@ -249,8 +278,7 @@ function main(inbox) {
       }
       const groups = visibleGroups(source.data, source.id, config);
       for (const group of groups) {
-        const name = source.id === 'antigravity' ? `${source.name} · ${group.name}` : group.name;
-        rows.push({ text: ` ${accent(clean(name))}` });
+        rows.push({ text: ` ${accent(clean(groupTitle(source, group, text)))}` });
         for (const row of group.rows) rows.push({ text: quota(row, stdout.columns, config) });
       }
       if (source.error && groups.length) rows.push({ text: `  ${source.error}` });
@@ -642,4 +670,4 @@ function main(inbox) {
 }
 
 if (require.main === module) main(process.argv[2] === 'rex-dev-github');
-module.exports = { clean, formatReset, quota, adjustOffset, filterItems, formatError, createInput };
+module.exports = { clean, formatReset, formatTokens, groupTitle, quota, adjustOffset, filterItems, formatError, createInput };
