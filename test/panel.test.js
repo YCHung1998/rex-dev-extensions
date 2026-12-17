@@ -259,8 +259,8 @@ test('plan usage older than 15 minutes says when it was last updated', () => {
   const claude = { id: 'claude', name: 'Claude Code' };
   const group = minutes => ({ name: 'Claude Code', rows: [{ window: '5h', used: 7, reset: now + 3600_000, observed: now - minutes * 60_000, clearsAtReset: true }] });
   assert.equal(groupTitle(claude, group(5), labels.en, now), 'Claude Code');
-  assert.equal(groupTitle(claude, group(40), labels.en, now), 'Claude Code · updated 40m ago');
-  assert.equal(groupTitle(claude, group(180), labels['zh-TW'], now), 'Claude Code · 3h 前更新');
+  assert.equal(groupTitle(claude, group(40), labels.en, now), 'Claude Code · data from 40m ago');
+  assert.equal(groupTitle(claude, group(180), labels['zh-TW'], now), 'Claude Code · 3h 前的資料');
   assert.equal(groupTitle({ id: 'antigravity', name: 'Antigravity' }, { name: 'Gemini', rows: [] }, labels.en, now), 'Antigravity · Gemini');
 });
 
@@ -277,15 +277,15 @@ test('B5: the age comes only from percentages on screen, not hidden or expired w
     return groupTitle(claude, group, labels.en, now);
   };
   assert.equal(title(['5h']), 'Claude Code');
-  assert.equal(title(['7d']), 'Claude Code · updated 40m ago');
-  assert.equal(title(['5h', '7d']), 'Claude Code · updated 40m ago');
+  assert.equal(title(['7d']), 'Claude Code · data from 40m ago');
+  assert.equal(title(['5h', '7d']), 'Claude Code · data from 40m ago');
   // An old window that has since reset shows a dash and no longer dates the group.
   const fresh = { windows: {
     five_hour: { used_percentage: 7, resets_at: now / 1000 + 60, observed_at: now - 50 * 60_000 },
     seven_day: { used_percentage: 60, resets_at: now / 1000 + 86_400, observed_at: now - 60_000 },
   } };
   const [group] = planGroups(fresh, now);
-  assert.equal(groupTitle(claude, group, labels.en, now), 'Claude Code · updated 50m ago');
+  assert.equal(groupTitle(claude, group, labels.en, now), 'Claude Code · data from 50m ago');
   assert.equal(groupTitle(claude, group, labels.en, now + 120_000), 'Claude Code');
 });
 
