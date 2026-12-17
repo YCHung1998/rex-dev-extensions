@@ -1,7 +1,8 @@
 const { createReadStream } = require('node:fs');
 const { readdir, readFile, stat } = require('node:fs/promises');
+const { createHash } = require('node:crypto');
 const { homedir } = require('node:os');
-const { join } = require('node:path');
+const { join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
 const { addAbortSignal } = require('node:stream');
 
@@ -49,12 +50,22 @@ function claudeGroups(entries, now = Date.now()) {
   return [{ name: 'Claude Code', rows: WINDOWS.map(([window], i) => ({ window, tokens: totals[i] })) }];
 }
 
-function claudeDir(env = process.env) {
-  return join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+// The Claude Code profile in use: CLAUDE_CONFIG_DIR selects another account's configuration.
+function configDir(env = process.env) {
+  return resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
 }
 
+function claudeDir(env = process.env) {
+  return join(configDir(env), 'projects');
+}
+
+const missing = error => {
+  if (error.code !== 'ENOENT') throw error;
+};
+
 // Session logs sit at <project>/<session>.jsonl, subagent logs one level deeper.
-async function* logFiles(dir, since) {
+// Only a file removed during the scan is skipped: any other failure would make the total too low.
+async function* logFiles(dir, since, statFile = stat) {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -64,9 +75,9 @@ async function* logFiles(dir, since) {
   }
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) yield* logFiles(path, since);
+    if (entry.isDirectory()) yield* logFiles(path, since, statFile);
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-      const info = await stat(path).catch(() => null);
+      const info = await statFile(path).catch(missing);
       if (info && info.mtimeMs >= since) yield { path, mtimeMs: info.mtimeMs, size: info.size };
     }
   }
@@ -78,33 +89,48 @@ async function readEntries(file, signal) {
   const entries = [];
   const input = createReadStream(file.path, { encoding: 'utf8' });
   if (signal) addAbortSignal(signal, input);
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-    const entry = usageEntry(line);
-    if (entry) entries.push(entry);
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      const entry = usageEntry(line);
+      if (entry) entries.push(entry);
+    }
+  } catch (error) {
+    missing(error); // removed between stat and read
+    cache.delete(file.path);
+    return [];
   }
   cache.set(file.path, { mtimeMs: file.mtimeMs, size: file.size, entries });
   return entries;
 }
 
-// Where claude-statusline.js keeps the plan usage Claude Code last reported.
+// Where claude-statusline.js keeps the plan usage Claude Code last reported: one file per
+// profile, so two accounts sharing a cache directory never see each other's quota.
 function statusFile(env = process.env) {
-  return join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'rex-dev-extensions', 'claude-rate-limits.json');
+  const profile = createHash('sha256').update(configDir(env)).digest('hex').slice(0, 16);
+  return join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'rex-dev-extensions', 'claude', `${profile}.json`);
 }
 
+const PLAN_WINDOWS = [['5h', 'five_hour'], ['7d', 'seven_day']];
+
 // Saved status line data -> quota rows like Codex, or null when there is nothing usable.
-// A window past its reset shows a dash: the old percentage no longer applies.
+// A window past its reset shows a dash: the old percentage no longer applies. The rows say so
+// (clearsAtReset), so the panel also hides them once the reset passes between two loads.
+// `updated` is the oldest observation shown, so the panel never presents a stale window as fresh.
 function planGroups(saved, now = Date.now()) {
-  const limits = saved?.rate_limits;
-  if (!limits || typeof limits !== 'object') return null;
-  const rows = [['5h', limits.five_hour], ['7d', limits.seven_day]]
-    .filter(([, window]) => window && typeof window === 'object')
-    .map(([window, { used_percentage: used, resets_at: resetsAt }]) => {
+  const windows = saved?.windows;
+  if (!windows || typeof windows !== 'object') return null;
+  let updated = null;
+  const rows = PLAN_WINDOWS
+    .filter(([, key]) => windows[key] && typeof windows[key] === 'object')
+    .map(([window, key]) => {
+      const { used_percentage: used, resets_at: resetsAt, observed_at: observed } = windows[key];
       const reset = Number.isFinite(resetsAt) ? resetsAt * 1000 : null;
       const live = Number.isFinite(used) && (reset == null || reset > now);
-      return { window, used: live ? Math.round(used) : null, reset: live ? reset : null };
+      if (live && Number.isFinite(observed)) updated = updated == null ? observed : Math.min(updated, observed);
+      return { window, used: live ? Math.round(used) : null, reset: live ? reset : null, clearsAtReset: true };
     });
   if (!rows.length) return null;
-  return [{ name: 'Claude Code', updated: Number.isFinite(saved.saved_at) ? saved.saved_at : null, rows }];
+  return [{ name: 'Claude Code', updated, rows }];
 }
 
 async function readSaved(path) {
@@ -133,4 +159,4 @@ async function claude(signal, { dir = claudeDir(), status = statusFile(), now = 
   return claudeGroups(entries, now);
 }
 
-module.exports = { usageEntry, claudeGroups, planGroups, claude, claudeDir, statusFile };
+module.exports = { usageEntry, claudeGroups, planGroups, claude, claudeDir, configDir, logFiles, statusFile, PLAN_WINDOWS };

@@ -8,6 +8,7 @@ const { join } = require('node:path');
 const { PassThrough } = require('node:stream');
 const { codexGroups, agyGroups, repository } = require('../sources');
 const { clean, formatReset, formatTokens, groupTitle, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
+const { planGroups } = require('../claude');
 const { labels, defaultLanguage, openSettings, parseSettings, saveSettings, toggleSetting, visibleGroups } = require('../settings');
 
 test('Codex weekly-only plan has no invented 5h limit; reset is Unix seconds', () => {
@@ -263,4 +264,23 @@ test('plan usage older than 15 minutes says when it was last updated', () => {
   const rows = [{ window: '5h', used: 7 }];
   assert.deepEqual(visibleGroups([{ name: 'Claude Code', updated: 5, rows }], 'claude', parseSettings('{}', 'usage')),
     [{ name: 'Claude Code', updated: 5, rows }]);
+});
+
+test('B3: a Claude window that resets after loading is drawn as a dash, in used and remaining mode', () => {
+  const loaded = Date.parse('2026-12-17T11:59:00Z');
+  const reset = Date.parse('2026-12-17T12:00:00Z');
+  const data = { version: 2, windows: { five_hour: { used_percentage: 95, resets_at: reset / 1000, observed_at: loaded } } };
+  const [row] = planGroups(data, loaded)[0].rows; // loaded a minute before reset, never reloaded
+  for (const display of ['used', 'remaining']) {
+    const config = parseSettings(JSON.stringify({ display }), 'usage');
+    assert.match(stripVTControlCharacters(quota(row, 40, config, loaded)), display === 'used' ? /95%/ : /5%/);
+    for (const now of [reset, reset + 60_000]) {
+      const line = stripVTControlCharacters(quota(row, 40, config, now));
+      assert.doesNotMatch(line, /\d+%|█|0m/, `${display} at ${now - reset}ms`);
+      assert.match(line, /—/);
+    }
+  }
+  // Codex and Antigravity rows are unchanged: they refresh with each load.
+  const codex = { window: '5h', used: 95, reset };
+  assert.match(stripVTControlCharacters(quota(codex, 40, parseSettings('{}', 'usage'), reset + 60_000)), /95%/);
 });

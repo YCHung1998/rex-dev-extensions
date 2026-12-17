@@ -43,7 +43,9 @@ function quota(row, width, config, now = Date.now()) {
   if (row.used == null && Number.isFinite(row.tokens)) {
     return `  ${clean(row.window || '—').padEnd(3)} ${style(36, formatTokens(row.tokens).padStart(6))} ${dim('tok')}`;
   }
-  const { window, used, reset } = row;
+  // A Claude window can reset between two loads: once it has, its old percentage is meaningless.
+  const expired = row.clearsAtReset && Number.isFinite(row.reset) && row.reset <= now;
+  const { window, used, reset } = expired ? { ...row, used: null, reset: null } : row;
   const value = used == null || config.display === 'used' ? used : 100 - used;
   const percent = value == null ? '—' : `${value}%`;
   // Low remaining and high consumption are the same warning.
