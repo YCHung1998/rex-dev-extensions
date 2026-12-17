@@ -4,96 +4,97 @@
 // command given as its argument (if any) with the same input, so an existing one keeps working:
 //   "statusLine": { "type": "command", "command": "node /path/to/claude-statusline.js '<existing command>'" }
 const { spawn } = require('node:child_process');
-const { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
-const { dirname } = require('node:path');
-const { statusFile, PLAN_WINDOWS } = require('./claude');
+const { createHash, randomBytes } = require('node:crypto');
+const { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { statusDir, PLAN_WINDOWS, compareWindow, mergeReadings } = require('./claude');
 
-const LOCK_WAIT_MS = 500;
-const LOCK_STALE_MS = 5_000;
-const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const TEMP_TTL_MS = 60_000;
 
-// Several Claude Code sessions run this at once: serialize read-merge-write per profile.
-// Gives up (returns false) rather than hold up the status line.
-function withLock(path, fn) {
-  const lock = `${path}.lock`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
+// rate_limits -> { observed_at, windows } with only the numbers the panel needs, or null.
+function readingOf(limits, now) {
+  const windows = {};
+  for (const [, key] of PLAN_WINDOWS) {
+    const window = limits?.[key];
+    if (!window || !Number.isFinite(window.used_percentage)) continue;
+    windows[key] = {
+      used_percentage: window.used_percentage,
+      resets_at: Number.isFinite(window.resets_at) ? window.resets_at : null,
+    };
+  }
+  return Object.keys(windows).length ? { observed_at: now, windows } : null;
+}
+
+function readAll(dir) {
+  const readings = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
     try {
-      closeSync(openSync(lock, 'wx', 0o600));
-      break;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { force: true });
-      } catch {}
-      if (Date.now() > deadline) return false;
-      sleep(10);
-    }
+      readings.push({ ...JSON.parse(readFileSync(join(dir, name), 'utf8')), name });
+    } catch {}
   }
-  try {
-    return fn();
-  } finally {
-    rmSync(lock, { force: true });
+  return readings;
+}
+
+// A reading is no longer needed once every window in it has reset, or has been overtaken by a
+// strictly newer value in some file. The newest value of each window is never removed, so
+// concurrent writers pruning different snapshots cannot lose it.
+function superseded(reading, latest, now) {
+  return PLAN_WINDOWS.every(([, key]) => {
+    const window = reading.windows?.[key];
+    if (!window) return true;
+    if (Number.isFinite(window.resets_at) && window.resets_at * 1000 <= now) return true;
+    return latest?.windows?.[key] != null && compareWindow(window, latest.windows[key]) < 0;
+  });
+}
+
+function prune(dir, now) {
+  const readings = readAll(dir);
+  const latest = mergeReadings(readings);
+  for (const reading of readings) {
+    if (superseded(reading, latest, now)) rmSync(join(dir, reading.name), { force: true });
+  }
+  // Leftovers of writers that died before publishing. File times are wall-clock times, so this
+  // compares with the real clock, not with the reading's time.
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.tmp')) continue;
+    try {
+      if (Date.now() - statSync(join(dir, name)).mtimeMs > TEMP_TTL_MS) rmSync(join(dir, name), { force: true });
+    } catch {}
   }
 }
 
-function readSaved(path) {
+// Saves the plan usage numbers (nothing else from the input: paths and session ids stay out of
+// the cache) as a new file that is never modified. Files are named by their numbers, and an
+// existing one is left as it is, so repeating a reading does not make it look newly observed.
+// Nothing is ever overwritten: a writer paused for any length of time can only add an older
+// reading, which the panel's merge ignores. Returns whether a new reading was recorded.
+function saveRateLimits(payload, dir, now = Date.now(), hooks = {}) {
+  let reading;
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
-    throw error;
-  }
-}
-
-// One window's reading vs what is stored. Usage within a window only grows, so a lower reading
-// for the same reset time (or one for an earlier window) is a stale replay from another session:
-// keep the stored value and its observation time. A later reset time is a new window and may
-// start lower. Only a reading that moves the state forward counts as a new observation.
-function mergeWindow(stored, reading, now) {
-  const used = reading?.used_percentage;
-  const resetsAt = reading?.resets_at;
-  if (!Number.isFinite(used)) return stored;
-  const next = { used_percentage: used, resets_at: Number.isFinite(resetsAt) ? resetsAt : null, observed_at: now };
-  if (!stored) return next;
-  const storedReset = Number.isFinite(stored.resets_at) ? stored.resets_at : -Infinity;
-  const readingReset = Number.isFinite(resetsAt) ? resetsAt : -Infinity;
-  if (readingReset > storedReset) return next;
-  if (readingReset < storedReset) return stored;
-  return used > stored.used_percentage ? next : stored;
-}
-
-// Keeps only the plan usage numbers: the rest of the input (paths, session ids) stays out of the cache.
-function saveRateLimits(payload, path, now = Date.now()) {
-  let limits;
-  try {
-    limits = JSON.parse(payload)?.rate_limits;
+    reading = readingOf(JSON.parse(payload)?.rate_limits, now);
   } catch {
     return false;
   }
-  if (!limits || typeof limits !== 'object') return false;
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  return withLock(path, () => {
-    const windows = { ...readSaved(path)?.windows };
-    let changed = false;
-    for (const [, key] of PLAN_WINDOWS) {
-      const merged = mergeWindow(windows[key], limits[key], now);
-      if (merged && merged !== windows[key]) {
-        windows[key] = merged;
-        changed = true;
-      }
-    }
-    if (!changed) return false;
-    const temp = `${path}.${process.pid}.tmp`;
-    try {
-      writeFileSync(temp, JSON.stringify({ version: 2, windows }) + '\n', { mode: 0o600 });
-      renameSync(temp, path);
-    } catch (error) {
-      rmSync(temp, { force: true });
-      throw error;
-    }
-    return true;
-  });
+  if (!reading) return false;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const name = `${createHash('sha256').update(JSON.stringify(reading.windows)).digest('hex').slice(0, 16)}.json`;
+  const temp = join(dir, `.${name}.${randomBytes(6).toString('hex')}.tmp`);
+  let created = true;
+  writeFileSync(temp, JSON.stringify(reading) + '\n', { mode: 0o600, flag: 'wx' });
+  hooks.beforePublish?.(); // tests pause here to let other writers run
+  try {
+    linkSync(temp, join(dir, name)); // publishes the complete file, or fails if it already exists
+  } catch (error) {
+    // EEXIST: this reading is already saved. ENOENT: the writer stalled so long that its
+    // temporary file was cleaned up; its reading is out of date by now anyway.
+    if (error.code !== 'EEXIST' && error.code !== 'ENOENT') throw error;
+    created = false;
+  } finally {
+    rmSync(temp, { force: true });
+  }
+  prune(dir, now);
+  return created;
 }
 
 function main() {
@@ -102,7 +103,7 @@ function main() {
   process.stdin.on('end', () => {
     const payload = Buffer.concat(chunks);
     try {
-      saveRateLimits(payload.toString('utf8'), statusFile());
+      saveRateLimits(payload.toString('utf8'), statusDir());
     } catch {
       // Never break the status line over the panel's cache.
     }
@@ -117,4 +118,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { saveRateLimits, mergeWindow };
+module.exports = { saveRateLimits, superseded };

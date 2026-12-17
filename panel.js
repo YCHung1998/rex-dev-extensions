@@ -38,14 +38,15 @@ function formatTokens(n) {
   return String(n);
 }
 
+// A Claude window can reset between two loads: once it has, its old percentage is meaningless.
+const pastReset = (row, now) => row.clearsAtReset && Number.isFinite(row.reset) && row.reset <= now;
+
 function quota(row, width, config, now = Date.now()) {
   // Local token counts have no quota to compare against: show the count, not a bar.
   if (row.used == null && Number.isFinite(row.tokens)) {
     return `  ${clean(row.window || '—').padEnd(3)} ${style(36, formatTokens(row.tokens).padStart(6))} ${dim('tok')}`;
   }
-  // A Claude window can reset between two loads: once it has, its old percentage is meaningless.
-  const expired = row.clearsAtReset && Number.isFinite(row.reset) && row.reset <= now;
-  const { window, used, reset } = expired ? { ...row, used: null, reset: null } : row;
+  const { window, used, reset } = pastReset(row, now) ? { ...row, used: null, reset: null } : row;
   const value = used == null || config.display === 'used' ? used : 100 - used;
   const percent = value == null ? '—' : `${value}%`;
   // Low remaining and high consumption are the same warning.
@@ -74,10 +75,17 @@ function age(iso, now = Date.now()) {
 // Plan usage arrives only while Claude Code runs, so say when older data was last updated.
 const STALE_MS = 15 * 60_000;
 
+// Date only the rows on screen that still show a value, so a hidden or expired window never
+// makes the visible ones look old.
 function groupTitle(source, group, text, now = Date.now()) {
   const name = source.id === 'antigravity' ? `${source.name} · ${group.name}` : group.name;
-  if (!Number.isFinite(group.updated) || now - group.updated < STALE_MS) return name;
-  return `${name} · ${text.updatedAgo.replace('{age}', age(new Date(group.updated).toISOString(), now))}`;
+  const observed = (group.rows || [])
+    .filter(row => row.used != null && Number.isFinite(row.observed) && !pastReset(row, now))
+    .map(row => row.observed);
+  if (!observed.length) return name;
+  const updated = Math.min(...observed);
+  if (now - updated < STALE_MS) return name;
+  return `${name} · ${text.updatedAgo.replace('{age}', age(new Date(updated).toISOString(), now))}`;
 }
 
 function adjustOffset(pos, offset, slots, total) {

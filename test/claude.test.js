@@ -4,7 +4,7 @@ const { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, w
 const { tmpdir } = require('node:os');
 const { stat } = require('node:fs/promises');
 const { basename, join } = require('node:path');
-const { usageEntry, claudeGroups, claude, claudeDir, logFiles, planGroups, statusFile } = require('../claude');
+const { usageEntry, claudeGroups, claude, claudeDir, logFiles, planGroups, statusDir } = require('../claude');
 const { saveRateLimits } = require('../claude-statusline');
 
 const reply = (id, time, usage, extra = {}) => JSON.stringify({
@@ -99,32 +99,29 @@ test('claudeGroups keeps the full count when a reply is copied elsewhere with ze
   assert.equal(claudeGroups([outside, inside], now)[0].rows[0].tokens, 0);
 });
 
-const saved = (now, windows) => ({ version: 2, windows });
+const saved = windows => ({ windows });
 
 test('planGroups turns saved status line rate limits into quota rows like Codex', () => {
   const now = Date.parse('2026-12-17T12:00:00Z');
-  const data = saved(now, {
+  const data = saved({
     five_hour: { used_percentage: 23.5, resets_at: now / 1000 + 2 * 3600, observed_at: now - 60_000 },
     seven_day: { used_percentage: 41, resets_at: now / 1000 + 4 * 86_400, observed_at: now - 120_000 },
   });
-  // updated is the oldest observation shown, so a window older than the others still reads as old.
-  assert.deepEqual(planGroups(data, now), [{ name: 'Claude Code', updated: now - 120_000, rows: [
-    { window: '5h', used: 24, reset: now + 2 * 3600_000, clearsAtReset: true },
-    { window: '7d', used: 41, reset: now + 4 * 86_400_000, clearsAtReset: true },
+  assert.deepEqual(planGroups(data, now), [{ name: 'Claude Code', rows: [
+    { window: '5h', used: 24, reset: now + 2 * 3600_000, observed: now - 60_000, clearsAtReset: true },
+    { window: '7d', used: 41, reset: now + 4 * 86_400_000, observed: now - 120_000, clearsAtReset: true },
   ] }]);
 });
 
 test('planGroups shows a dash for a window past its reset and ignores missing data', () => {
   const now = Date.parse('2026-12-17T12:00:00Z');
-  const data = saved(now, {
+  const data = saved({
     five_hour: { used_percentage: 80, resets_at: now / 1000 - 60, observed_at: now - 3 * 3600_000 },
     seven_day: { used_percentage: 41, resets_at: now / 1000 + 86_400, observed_at: now - 60_000 },
   });
-  const [group] = planGroups(data, now);
-  assert.deepEqual(group.rows[0], { window: '5h', used: null, reset: null, clearsAtReset: true });
-  assert.equal(group.updated, now - 60_000); // the expired window's age no longer counts
+  assert.deepEqual(planGroups(data, now)[0].rows[0], { window: '5h', used: null, reset: null, observed: null, clearsAtReset: true });
   assert.equal(planGroups(null, now), null);
-  assert.equal(planGroups({ version: 2, windows: {} }, now), null);
+  assert.equal(planGroups({ windows: {} }, now), null);
 });
 
 test('claude() prefers saved plan usage and falls back to log tokens without it', async t => {
@@ -133,13 +130,14 @@ test('claude() prefers saved plan usage and falls back to log tokens without it'
   const now = Date.now();
   mkdirSync(join(dir, 'proj'));
   writeFileSync(join(dir, 'proj', 'sess.jsonl'), reply('m1', now - 60_000, { output_tokens: 10 }) + '\n');
-  const status = join(dir, 'status.json');
+  const status = join(dir, 'status');
   assert.deepEqual((await claude(undefined, { dir, now, status }))[0].rows[0], { window: '5h', tokens: 10 });
-  writeFileSync(status, JSON.stringify(saved(now, { five_hour: { used_percentage: 7, resets_at: now / 1000 + 600, observed_at: now } })));
+  mkdirSync(status);
+  writeFileSync(join(status, 'broken.json'), '{ broken'); // ignored, not fatal
+  assert.deepEqual((await claude(undefined, { dir, now, status }))[0].rows[0], { window: '5h', tokens: 10 });
+  saveRateLimits(JSON.stringify({ rate_limits: { five_hour: { used_percentage: 7, resets_at: now / 1000 + 600 } } }), status, now);
   assert.deepEqual((await claude(undefined, { dir, now, status }))[0].rows,
-    [{ window: '5h', used: 7, reset: now + 600_000, clearsAtReset: true }]);
-  writeFileSync(status, '{ broken');
-  assert.deepEqual((await claude(undefined, { dir, now, status }))[0].rows[0], { window: '5h', tokens: 10 });
+    [{ window: '5h', used: 7, reset: now + 600_000, observed: now, clearsAtReset: true }]);
 });
 
 test('B1: profiles sharing one cache directory keep separate plan usage', async t => {
@@ -149,18 +147,18 @@ test('B1: profiles sharing one cache directory keep separate plan usage', async 
   const cache = join(root, 'cache');
   const personal = { XDG_CACHE_HOME: cache, CLAUDE_CONFIG_DIR: join(root, 'personal') };
   const work = { XDG_CACHE_HOME: cache, CLAUDE_CONFIG_DIR: join(root, 'work') };
-  assert.notEqual(statusFile(personal), statusFile(work));
-  assert.equal(statusFile({ XDG_CACHE_HOME: cache, CLAUDE_CONFIG_DIR: join(root, 'work') + '/' }), statusFile(work));
+  assert.notEqual(statusDir(personal), statusDir(work));
+  assert.equal(statusDir({ XDG_CACHE_HOME: cache, CLAUDE_CONFIG_DIR: join(root, 'work') + '/' }), statusDir(work));
   for (const env of [personal, work]) mkdirSync(join(claudeDir(env), 'proj'), { recursive: true });
   writeFileSync(join(claudeDir(work), 'proj', 'sess.jsonl'), reply('w1', now - 60_000, { output_tokens: 5 }) + '\n');
   const reading = used => JSON.stringify({ rate_limits: { five_hour: { used_percentage: used, resets_at: Math.floor(now / 1000) + 3600 } } });
 
-  assert.equal(saveRateLimits(reading(80), statusFile(personal), now), true);
-  // The work profile has no snapshot of its own: it uses its own logs, not the personal 80%.
-  const load = env => claude(undefined, { dir: claudeDir(env), status: statusFile(env), now });
+  assert.equal(saveRateLimits(reading(80), statusDir(personal), now), true);
+  // The work profile has no reading of its own: it uses its own logs, not the personal 80%.
+  const load = env => claude(undefined, { dir: claudeDir(env), status: statusDir(env), now });
   assert.deepEqual((await load(work))[0].rows[0], { window: '5h', tokens: 5 });
 
-  assert.equal(saveRateLimits(reading(10), statusFile(work), now), true);
+  assert.equal(saveRateLimits(reading(10), statusDir(work), now), true);
   assert.equal((await load(work))[0].rows[0].used, 10);
   assert.equal((await load(personal))[0].rows[0].used, 80); // not overwritten by the work profile
 });

@@ -103,48 +103,94 @@ async function readEntries(file, signal) {
   return entries;
 }
 
-// Where claude-statusline.js keeps the plan usage Claude Code last reported: one file per
+// Where claude-statusline.js keeps the plan usage Claude Code reported: one folder per
 // profile, so two accounts sharing a cache directory never see each other's quota.
-function statusFile(env = process.env) {
+function statusDir(env = process.env) {
   const profile = createHash('sha256').update(configDir(env)).digest('hex').slice(0, 16);
-  return join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'rex-dev-extensions', 'claude', `${profile}.json`);
+  return join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'rex-dev-extensions', 'claude-usage', profile);
 }
 
 const PLAN_WINDOWS = [['5h', 'five_hour'], ['7d', 'seven_day']];
 
+// Orders two readings of one window: a later reset is a newer window, and within one window
+// usage only goes up. Readings without a reset time sort before any that have one.
+function compareWindow(a, b) {
+  const resetA = Number.isFinite(a.resets_at) ? a.resets_at : -Infinity;
+  const resetB = Number.isFinite(b.resets_at) ? b.resets_at : -Infinity;
+  if (resetA !== resetB) return resetA < resetB ? -1 : 1;
+  return Math.sign(a.used_percentage - b.used_percentage);
+}
+
+// Saved readings (each { observed_at, windows }) -> the newest value of each window, with the
+// time it was first observed. The result does not depend on the order of the readings, so it
+// does not matter which session wrote first or how long a writer was paused.
+function mergeReadings(readings) {
+  const windows = {};
+  for (const reading of readings) {
+    const observed = Number.isFinite(reading?.observed_at) ? reading.observed_at : null;
+    for (const [, key] of PLAN_WINDOWS) {
+      const window = reading?.windows?.[key];
+      if (!window || !Number.isFinite(window.used_percentage)) continue;
+      const next = {
+        used_percentage: window.used_percentage,
+        resets_at: Number.isFinite(window.resets_at) ? window.resets_at : null,
+        observed_at: observed,
+      };
+      const best = windows[key];
+      const order = best ? compareWindow(next, best) : 1;
+      const earlier = observed != null && (best?.observed_at == null || observed < best.observed_at);
+      if (order > 0 || (order === 0 && earlier)) windows[key] = next;
+    }
+  }
+  return Object.keys(windows).length ? { windows } : null;
+}
+
 // Saved status line data -> quota rows like Codex, or null when there is nothing usable.
 // A window past its reset shows a dash: the old percentage no longer applies. The rows say so
 // (clearsAtReset), so the panel also hides them once the reset passes between two loads.
-// `updated` is the oldest observation shown, so the panel never presents a stale window as fresh.
+// Each row keeps when its value was observed, so the panel dates only the rows it shows.
 function planGroups(saved, now = Date.now()) {
   const windows = saved?.windows;
   if (!windows || typeof windows !== 'object') return null;
-  let updated = null;
   const rows = PLAN_WINDOWS
     .filter(([, key]) => windows[key] && typeof windows[key] === 'object')
     .map(([window, key]) => {
       const { used_percentage: used, resets_at: resetsAt, observed_at: observed } = windows[key];
       const reset = Number.isFinite(resetsAt) ? resetsAt * 1000 : null;
       const live = Number.isFinite(used) && (reset == null || reset > now);
-      if (live && Number.isFinite(observed)) updated = updated == null ? observed : Math.min(updated, observed);
-      return { window, used: live ? Math.round(used) : null, reset: live ? reset : null, clearsAtReset: true };
+      return {
+        window, used: live ? Math.round(used) : null, reset: live ? reset : null,
+        observed: live && Number.isFinite(observed) ? observed : null, clearsAtReset: true,
+      };
     });
   if (!rows.length) return null;
-  return [{ name: 'Claude Code', updated, rows }];
+  return [{ name: 'Claude Code', rows }];
 }
 
-async function readSaved(path) {
+// Every saved reading in a profile's folder, skipping files removed meanwhile or unreadable JSON.
+async function readReadings(dir) {
+  let names;
   try {
-    return JSON.parse(await readFile(path, 'utf8'));
+    names = await readdir(dir);
   } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
-    throw error;
+    missing(error);
+    return [];
   }
+  const readings = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      readings.push({ ...JSON.parse(await readFile(join(dir, name), 'utf8')), name });
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) missing(error);
+    }
+  }
+  return readings;
 }
 
 // Plan usage (%) when the status line hook has saved it, otherwise tokens from local logs.
-async function claude(signal, { dir = claudeDir(), status = statusFile(), now = Date.now() } = {}) {
-  const plan = planGroups(await readSaved(status), now);
+async function claude(signal, { dir = claudeDir(), status = statusDir(), now = Date.now() } = {}) {
+  const plan = planGroups(mergeReadings(await readReadings(status)), now);
   if (plan) return plan;
   await stat(dir); // ENOENT: Claude Code has not run on this machine (or CLAUDE_CONFIG_DIR is wrong)
   const since = now - WINDOWS.at(-1)[1];
@@ -159,4 +205,7 @@ async function claude(signal, { dir = claudeDir(), status = statusFile(), now = 
   return claudeGroups(entries, now);
 }
 
-module.exports = { usageEntry, claudeGroups, planGroups, claude, claudeDir, configDir, logFiles, statusFile, PLAN_WINDOWS };
+module.exports = {
+  usageEntry, claudeGroups, planGroups, claude, claudeDir, configDir, logFiles,
+  statusDir, PLAN_WINDOWS, compareWindow, mergeReadings, readReadings,
+};

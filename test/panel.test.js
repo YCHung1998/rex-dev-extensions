@@ -257,19 +257,42 @@ test('token rows show a compact count instead of a percentage bar or reset time'
 test('plan usage older than 15 minutes says when it was last updated', () => {
   const now = Date.parse('2026-12-17T12:00:00Z');
   const claude = { id: 'claude', name: 'Claude Code' };
-  assert.equal(groupTitle(claude, { name: 'Claude Code', updated: now - 5 * 60_000 }, labels.en, now), 'Claude Code');
-  assert.equal(groupTitle(claude, { name: 'Claude Code', updated: now - 40 * 60_000 }, labels.en, now), 'Claude Code · updated 40m ago');
-  assert.equal(groupTitle(claude, { name: 'Claude Code', updated: now - 3 * 3600_000 }, labels['zh-TW'], now), 'Claude Code · 3h 前更新');
-  assert.equal(groupTitle({ id: 'antigravity', name: 'Antigravity' }, { name: 'Gemini' }, labels.en, now), 'Antigravity · Gemini');
-  const rows = [{ window: '5h', used: 7 }];
-  assert.deepEqual(visibleGroups([{ name: 'Claude Code', updated: 5, rows }], 'claude', parseSettings('{}', 'usage')),
-    [{ name: 'Claude Code', updated: 5, rows }]);
+  const group = minutes => ({ name: 'Claude Code', rows: [{ window: '5h', used: 7, reset: now + 3600_000, observed: now - minutes * 60_000, clearsAtReset: true }] });
+  assert.equal(groupTitle(claude, group(5), labels.en, now), 'Claude Code');
+  assert.equal(groupTitle(claude, group(40), labels.en, now), 'Claude Code · updated 40m ago');
+  assert.equal(groupTitle(claude, group(180), labels['zh-TW'], now), 'Claude Code · 3h 前更新');
+  assert.equal(groupTitle({ id: 'antigravity', name: 'Antigravity' }, { name: 'Gemini', rows: [] }, labels.en, now), 'Antigravity · Gemini');
+});
+
+test('B5: the age comes only from percentages on screen, not hidden or expired windows', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+  const claude = { id: 'claude', name: 'Claude Code' };
+  const data = { windows: {
+    five_hour: { used_percentage: 7, resets_at: now / 1000 + 3600, observed_at: now - 60_000 },
+    seven_day: { used_percentage: 60, resets_at: now / 1000 + 86_400, observed_at: now - 40 * 60_000 },
+  } };
+  const groups = planGroups(data, now);
+  const title = windows => {
+    const [group] = visibleGroups(groups, 'claude', parseSettings(JSON.stringify({ windows }), 'usage'));
+    return groupTitle(claude, group, labels.en, now);
+  };
+  assert.equal(title(['5h']), 'Claude Code');
+  assert.equal(title(['7d']), 'Claude Code · updated 40m ago');
+  assert.equal(title(['5h', '7d']), 'Claude Code · updated 40m ago');
+  // An old window that has since reset shows a dash and no longer dates the group.
+  const fresh = { windows: {
+    five_hour: { used_percentage: 7, resets_at: now / 1000 + 60, observed_at: now - 50 * 60_000 },
+    seven_day: { used_percentage: 60, resets_at: now / 1000 + 86_400, observed_at: now - 60_000 },
+  } };
+  const [group] = planGroups(fresh, now);
+  assert.equal(groupTitle(claude, group, labels.en, now), 'Claude Code · updated 50m ago');
+  assert.equal(groupTitle(claude, group, labels.en, now + 120_000), 'Claude Code');
 });
 
 test('B3: a Claude window that resets after loading is drawn as a dash, in used and remaining mode', () => {
   const loaded = Date.parse('2026-12-17T11:59:00Z');
   const reset = Date.parse('2026-12-17T12:00:00Z');
-  const data = { version: 2, windows: { five_hour: { used_percentage: 95, resets_at: reset / 1000, observed_at: loaded } } };
+  const data = { windows: { five_hour: { used_percentage: 95, resets_at: reset / 1000, observed_at: loaded } } };
   const [row] = planGroups(data, loaded)[0].rows; // loaded a minute before reset, never reloaded
   for (const display of ['used', 'remaining']) {
     const config = parseSettings(JSON.stringify({ display }), 'usage');
