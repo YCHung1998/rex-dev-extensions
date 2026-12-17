@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } = require('node:fs');
+const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { saveRateLimits } = require('../claude-statusline');
@@ -45,15 +45,27 @@ test('saveRateLimits keeps only the plan usage numbers, readable only by the use
 test('B2: a writer paused before publishing cannot replace a newer reading, however long it waits', t => {
   const dir = tempDir(t, 'rex-dev-statusline-pause-');
   assert.equal(saveRateLimits(reading([50, reset5h]), dir, now), true);
-  // A reads 54% and is paused just before it publishes. Meanwhile B records 58%, and C
-  // records 58% again later, as a writer taking over after a long pause would.
+  // A reads 54% and is paused just before it publishes; meanwhile B records 58%.
   const published = saveRateLimits(reading([54, reset5h]), dir, now + 1000, { beforePublish() {
-    assert.equal(saveRateLimits(reading([58, reset5h]), dir, now + 60_000), true);  // B
-    assert.equal(saveRateLimits(reading([58, reset5h]), dir, now + 120_000), false); // C: same value
+    assert.equal(saveRateLimits(reading([58, reset5h]), dir, now + 60_000), true); // B
   } });
   assert.equal(published, true); // A's older reading is stored...
   // ...but never shown, never makes 58% look newer, and is pruned straight away.
   assert.deepEqual(merged(dir).five_hour, { used_percentage: 58, resets_at: reset5h, observed_at: now + 60_000 });
+  assert.equal(files(dir).length, 1);
+});
+
+test('B2: a writer pruning from an out-of-date listing never removes the newest reading', t => {
+  const dir = tempDir(t, 'rex-dev-statusline-prune-');
+  saveRateLimits(reading([56, reset5h]), dir, now);
+  // A records 58% and lists the folder (56%, 58%), then pauses before deleting anything.
+  saveRateLimits(reading([58, reset5h]), dir, now + 60_000, { afterListing() {
+    // Meanwhile B records 60% and prunes both files A listed; C re-observes 60% later.
+    assert.equal(saveRateLimits(reading([60, reset5h]), dir, now + 120_000), true);
+    assert.equal(saveRateLimits(reading([60, reset5h]), dir, now + 180_000), true);
+  } });
+  // A resumes and deletes what its listing said was behind: never B's or C's files.
+  assert.deepEqual(merged(dir).five_hour, { used_percentage: 60, resets_at: reset5h, observed_at: now + 180_000 });
   assert.equal(files(dir).length, 1);
 });
 
@@ -88,15 +100,57 @@ test('B2: the result is the same whatever order sessions write in', t => {
   }
 });
 
-test('B2: repeating a value is not a new observation; a new window may start lower', t => {
+test('an active session keeps the age fresh; an idle session repeating old numbers does not', t => {
+  const dir = tempDir(t, 'rex-dev-statusline-age-');
+  const transcripts = tempDir(t, 'rex-dev-statusline-transcripts-');
+  // The status line input names the session's transcript; its last write dates the response.
+  const session = (name, at) => {
+    const path = join(transcripts, `${name}.jsonl`);
+    writeFileSync(path, '{}\n');
+    utimesSync(path, at / 1000, at / 1000);
+    return path;
+  };
+  const input = (transcript, fiveHour, sevenDay) =>
+    JSON.stringify({ ...JSON.parse(reading(fiveHour, sevenDay)), transcript_path: transcript });
+
+  const active = session('active', now);
+  assert.equal(saveRateLimits(input(active, [58, reset5h], [63, reset7d]), dir, now), true);
+  // 40 minutes later the active session gets another response with the same numbers: still current.
+  utimesSync(active, (now + 40 * 60_000) / 1000, (now + 40 * 60_000) / 1000);
+  assert.equal(saveRateLimits(input(active, [58, reset5h], [63, reset7d]), dir, now + 40 * 60_000), true);
+  assert.equal(merged(dir).seven_day.observed_at, now + 40 * 60_000);
+  // An idle session's status line repeats its last response from 30 minutes in: no fresher.
+  const idle = session('idle', now + 30 * 60_000);
+  saveRateLimits(input(idle, [58, reset5h], [63, reset7d]), dir, now + 50 * 60_000);
+  saveRateLimits(input(idle, [54, reset5h], [63, reset7d]), dir, now + 50 * 60_000);
+  assert.deepEqual(merged(dir), {
+    five_hour: { used_percentage: 58, resets_at: reset5h, observed_at: now + 40 * 60_000 },
+    seven_day: { used_percentage: 63, resets_at: reset7d, observed_at: now + 40 * 60_000 },
+  });
+  // Repeating the very same reading adds nothing, and the folder keeps a single file.
+  assert.equal(saveRateLimits(input(active, [58, reset5h], [63, reset7d]), dir, now + 40 * 60_000), false);
+  assert.equal(files(dir).length, 1);
+  // A transcript time in the future (clock change) never dates a reading past now.
+  utimesSync(active, (now + 99 * 60_000) / 1000, (now + 99 * 60_000) / 1000);
+  saveRateLimits(input(active, [59, reset5h], [63, reset7d]), dir, now + 60 * 60_000);
+  assert.equal(merged(dir).five_hour.observed_at, now + 60 * 60_000);
+});
+
+test('readings do not pile up while one window stays the same', t => {
+  const dir = tempDir(t, 'rex-dev-statusline-pile-');
+  for (let used = 20; used <= 30; used++) {
+    saveRateLimits(reading([used, reset5h], [63, reset7d]), dir, now + used * 60_000);
+  }
+  assert.equal(files(dir).length, 1);
+  assert.equal(merged(dir).five_hour.used_percentage, 30);
+});
+
+test('a new window may start lower, and readings whose windows have all reset are removed', t => {
   const dir = tempDir(t, 'rex-dev-statusline-window-');
   assert.equal(saveRateLimits(reading([58, reset5h], [21, reset7d]), dir, now), true);
-  assert.equal(saveRateLimits(reading([58, reset5h], [21, reset7d]), dir, now + 600_000), false);
-  assert.equal(merged(dir).five_hour.observed_at, now);
   assert.equal(saveRateLimits(reading([3, reset5h + 5 * 3600]), dir, now + 4000_000), true);
   assert.deepEqual(merged(dir).five_hour, { used_percentage: 3, resets_at: reset5h + 5 * 3600, observed_at: now + 4000_000 });
   assert.deepEqual(merged(dir).seven_day, { used_percentage: 21, resets_at: reset7d, observed_at: now });
-  // Readings whose windows have all reset are removed as well.
   const later = (reset7d + 1) * 1000;
   assert.equal(saveRateLimits(reading([5, reset7d + 3600], [1, reset7d + 7 * 86_400]), dir, later), true);
   assert.equal(files(dir).length, 1);

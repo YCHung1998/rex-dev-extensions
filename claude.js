@@ -122,8 +122,8 @@ function compareWindow(a, b) {
 }
 
 // Saved readings (each { observed_at, windows }) -> the newest value of each window, with the
-// time it was first observed. The result does not depend on the order of the readings, so it
-// does not matter which session wrote first or how long a writer was paused.
+// latest time a session received it from Claude. The result does not depend on the order of the
+// readings, so it does not matter which session wrote first or how long a writer was paused.
 function mergeReadings(readings) {
   const windows = {};
   for (const reading of readings) {
@@ -138,8 +138,8 @@ function mergeReadings(readings) {
       };
       const best = windows[key];
       const order = best ? compareWindow(next, best) : 1;
-      const earlier = observed != null && (best?.observed_at == null || observed < best.observed_at);
-      if (order > 0 || (order === 0 && earlier)) windows[key] = next;
+      const later = observed != null && (best?.observed_at == null || observed > best.observed_at);
+      if (order > 0 || (order === 0 && later)) windows[key] = next;
     }
   }
   return Object.keys(windows).length ? { windows } : null;
