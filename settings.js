@@ -16,6 +16,7 @@ const labels = {
     linkError: '無法開啟 GitHub 連結', watchError: '無法追蹤 Rex 工作目錄 · 按 r 重連', open: '↵ 開啟', switch: 'Tab 切換',
     searchHint: '/ 篩選', searchControls: '↵ 套用  Esc 清除', copiedUrl: '已複製連結', copiedNumber: '已複製', copyError: '無法複製到剪貼簿',
     updatedAgo: '{age} 前的資料',
+    usageTitle: '用量', usedColumn: '已用', remainingColumn: '剩餘', resetColumn: '重設', resetIn: '{time} 後',
   },
   en: {
     used: 'Usage  /  Used %', remaining: 'Usage  /  Remaining %', reset: 'Reset',
@@ -31,6 +32,7 @@ const labels = {
     linkError: 'Cannot open GitHub link', watchError: 'Lost Rex directory · Press r to reconnect', open: '↵ open', switch: 'Tab',
     searchHint: '/ filter', searchControls: '↵ Apply  Esc Clear', copiedUrl: 'Copied link', copiedNumber: 'Copied', copyError: 'Cannot copy to clipboard',
     updatedAgo: 'data from {age} ago',
+    usageTitle: 'Usage', usedColumn: 'Used', remainingColumn: 'Left', resetColumn: 'Resets', resetIn: 'in {time}',
   },
 };
 

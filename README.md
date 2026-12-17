@@ -86,7 +86,7 @@ Choose which services to show: Codex, Antigravity, Claude Code, or any combinati
 
 Filter by the 5-hour or 7-day quota window, switch between **used** and **remaining** percentages, and show or hide progress bars and reset times.
 
-The panel shows only the quota windows each service reports. For example, if Codex reports only a weekly limit, you won't see a 5-hour row. Reset times show a countdown when within 24 hours and a local date and time otherwise. A dash (`—`) means the service didn't provide a value.
+The panel shows only the quota windows each service reports. For example, if Codex reports only a weekly limit, you won't see a 5-hour row. A header row names the percentage column (**Used** or **Left**) and the **Resets** column above the rows. Reset times show a countdown when within 24 hours (`in 32m`) and a local date and time otherwise. A dash (`—`) means the service didn't provide a value.
 
 **Claude Code** is off by default; turn it on in settings. It has two modes:
 

@@ -38,10 +38,35 @@ function formatTokens(n) {
   return String(n);
 }
 
+// Terminal columns a string takes: CJK and full-width characters take two.
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/u;
+const displayWidth = text => [...text].reduce((sum, char) => sum + (WIDE.test(char) ? 2 : 1), 0);
+const padStartTo = (text, width) => ' '.repeat(Math.max(0, width - displayWidth(text))) + text;
+
+// Quota rows are laid out as: window, bar, percent, reset. The column header uses the same widths.
+const PERCENT_WIDTH = 4;
+const RESET_WIDTH = 11;
+const barSize = (width, config) => Math.max(0, Math.min(width - (config.showReset ? 25 : 12), 32));
+
+// A reset within a day is a countdown; say so ("in 32m"), so it does not read as an elapsed time.
+function resetText(reset, now, text) {
+  const value = formatReset(reset, now);
+  const relative = Number.isFinite(reset) && reset - now > 0 && reset - now < 86_400_000;
+  return relative && text ? text.resetIn.replace('{time}', value) : value;
+}
+
+// The column names, aligned over the percent and reset columns of quota rows.
+function columnHeader(width, config, text) {
+  const lead = 6 + (config.showBar ? barSize(width, config) : 0);
+  let line = ' '.repeat(lead) + ' ' + padStartTo(config.display === 'used' ? text.usedColumn : text.remainingColumn, PERCENT_WIDTH);
+  if (config.showReset) line += '  ' + padStartTo(text.resetColumn, RESET_WIDTH);
+  return dim(line);
+}
+
 // A Claude window can reset between two loads: once it has, its old percentage is meaningless.
 const pastReset = (row, now) => row.clearsAtReset && Number.isFinite(row.reset) && row.reset <= now;
 
-function quota(row, width, config, now = Date.now()) {
+function quota(row, width, config, now = Date.now(), text = null) {
   // Local token counts have no quota to compare against: show the count, not a bar.
   if (row.used == null && Number.isFinite(row.tokens)) {
     return `  ${clean(row.window || '—').padEnd(3)} ${style(36, formatTokens(row.tokens).padStart(6))} ${dim('tok')}`;
@@ -53,13 +78,13 @@ function quota(row, width, config, now = Date.now()) {
   const color = used == null ? 2 : used >= 95 ? 31 : used >= 80 ? 33 : 32;
   let line = `  ${clean(window || '—').padEnd(3)} `;
   if (config.showBar) {
-    const size = Math.max(0, Math.min(width - (config.showReset ? 25 : 12), 32));
+    const size = barSize(width, config);
     const filled = Math.round(size * Math.max(0, Math.min(100, value)) / 100);
     line += value == null ? ' '.repeat(size) : style(color, '█'.repeat(filled)) + dim('░'.repeat(size - filled));
   }
-  line += ` ${style(color, percent.padStart(4))}`;
+  line += ` ${style(color, percent.padStart(PERCENT_WIDTH))}`;
   if (config.showReset) {
-    line += `  ${dim(formatReset(reset, now).padStart(11))}`;
+    line += `  ${dim(padStartTo(resetText(reset, now, text), RESET_WIDTH))}`;
   }
   return line;
 }
@@ -270,6 +295,7 @@ function main(inbox) {
 
   function usageRows() {
     const rows = [];
+    let withColumns = false;
     for (const source of sources) {
       if (!enabled(source)) continue;
       if (!source.data) {
@@ -279,11 +305,15 @@ function main(inbox) {
       const groups = visibleGroups(source.data, source.id, config);
       for (const group of groups) {
         rows.push({ text: ` ${accent(clean(groupTitle(source, group, text)))}` });
-        for (const row of group.rows) rows.push({ text: quota(row, stdout.columns, config) });
+        for (const row of group.rows) {
+          if (!Number.isFinite(row.tokens)) withColumns = true;
+          rows.push({ text: quota(row, stdout.columns, config, Date.now(), text) });
+        }
       }
       if (source.error && groups.length) rows.push({ text: `  ${source.error}` });
     }
-    return rows.length ? rows : [{ text: ` ${dim(text.empty)}` }];
+    if (!rows.length) return [{ text: ` ${dim(text.empty)}` }];
+    return withColumns ? [{ text: columnHeader(stdout.columns, config, text) }, ...rows] : rows;
   }
 
   function drawSettings(height) {
@@ -317,7 +347,7 @@ function main(inbox) {
     if (menu) return drawSettings(height);
     const rows = problem ? [{ text: ` ${style(33, problem)}` }] : inbox ? githubRows(height) : usageRows();
     scroll = Math.min(Math.max(0, scroll), Math.max(0, rows.length - height));
-    let title = inbox ? `GitHub  /  ${repo || text.project}` : text[config.display] + (config.showReset ? ` · ${text.reset}` : '');
+    let title = inbox ? `GitHub  /  ${repo || text.project}` : text.usageTitle;
     if (inbox && repo && title.length >= stdout.columns) {
       title = repo.length < stdout.columns ? repo : `…${repo.slice(2 - stdout.columns)}`;
     }
@@ -670,4 +700,4 @@ function main(inbox) {
 }
 
 if (require.main === module) main(process.argv[2] === 'rex-dev-github');
-module.exports = { clean, formatReset, formatTokens, groupTitle, quota, adjustOffset, filterItems, formatError, createInput };
+module.exports = { clean, formatReset, formatTokens, groupTitle, quota, columnHeader, displayWidth, adjustOffset, filterItems, formatError, createInput };

@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { PassThrough } = require('node:stream');
 const { codexGroups, agyGroups, repository } = require('../sources');
-const { clean, formatReset, formatTokens, groupTitle, quota, adjustOffset, filterItems, formatError, createInput } = require('../panel');
+const { clean, formatReset, formatTokens, groupTitle, quota, columnHeader, displayWidth, adjustOffset, filterItems, formatError, createInput } = require('../panel');
 const { planGroups } = require('../claude');
 const { labels, defaultLanguage, openSettings, parseSettings, saveSettings, toggleSetting, visibleGroups } = require('../settings');
 
@@ -306,4 +306,35 @@ test('B3: a Claude window that resets after loading is drawn as a dash, in used 
   // Codex and Antigravity rows are unchanged: they refresh with each load.
   const codex = { window: '5h', used: 95, reset };
   assert.match(stripVTControlCharacters(quota(codex, 40, parseSettings('{}', 'usage'), reset + 60_000)), /95%/);
+});
+
+test('column names sit right above the percent and reset columns, in any language and layout', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+  const rows = [{ window: '5h', used: 30, reset: now + 32 * 60_000 }, { window: '7d', used: 64, reset: now + 30 * 3600_000 }];
+  for (const language of ['zh-TW', 'en']) {
+    for (const options of [{}, { display: 'remaining' }, { showBar: false }, { showReset: false }, { showBar: false, showReset: false }]) {
+      for (const width of [30, 44, 80]) {
+        const config = parseSettings(JSON.stringify({ language, ...options }), 'usage');
+        const header = stripVTControlCharacters(columnHeader(width, config, labels[language]));
+        for (const row of rows) {
+          const line = stripVTControlCharacters(quota(row, width, config, now, labels[language]));
+          const percentEnd = line.indexOf('%') + 1;
+          const name = config.display === 'used' ? labels[language].usedColumn : labels[language].remainingColumn;
+          const at = `${language} ${JSON.stringify(options)} width ${width}`;
+          assert.equal(displayWidth(header.slice(0, header.indexOf(name) + name.length)), percentEnd, at);
+          if (config.showReset) assert.equal(displayWidth(header), displayWidth(line), at);
+        }
+      }
+    }
+  }
+});
+
+test('a reset within a day reads as a countdown; later resets keep their date', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+  const config = parseSettings('{}', 'usage');
+  const render = (reset, text) => stripVTControlCharacters(quota({ window: '5h', used: 30, reset }, 44, config, now, text));
+  assert.match(render(now + 32 * 60_000, labels['zh-TW']), /32m 後$/);
+  assert.match(render(now + 88 * 60_000, labels.en), /in 1h 28m$/);
+  assert.match(render(now + 30 * 3600_000, labels.en), /\d\d\/\d\d \d\d:\d\d$/);
+  assert.match(render(now + 32 * 60_000), / 32m$/); // without labels, as before
 });
